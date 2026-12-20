@@ -1,6 +1,24 @@
 ProcrastiTracker
 ================
 
+> **RustyProcrastiTracker**: this fork is rewriting ProcrastiTracker in Rust.
+>
+> - **Milestone 1:** a Windows port at feature parity with upstream commit `6400c8f`,
+>   storing data in SQLite and importing existing `.PT` databases.
+> - **Milestone 2:** upstream's open issues and TODOs.
+> - **Milestone 3:** Linux and macOS, more browsers, and data interop.
+>
+> Each milestone is benchmarked against the C++ app; see [`bench/`](bench/README.md).
+> The C++ sources below stay as the reference until the port reaches parity.
+>
+> | Rust crate | Purpose |
+> |---|---|
+> | [`pt-legacy`](crates/pt-legacy) | Reads and writes the legacy `.PT` database format |
+> | [`pt-gen`](crates/pt-gen) | Generates deterministic synthetic databases |
+> | [`pt-bench`](crates/pt-bench) | Black-box benchmark harness for any build |
+>
+> Build and test with `cargo test --workspace` (Rust 1.88 or newer).
+
 This is the source code repository for ProcrastiTracker, a Windows time tracking
 application available at
 [http://strlen.com/procrastitracker/](<http://strlen.com/procrastitracker/>)

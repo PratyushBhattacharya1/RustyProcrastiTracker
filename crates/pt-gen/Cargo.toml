@@ -1,0 +1,19 @@
+[package]
+name = "pt-gen"
+description = "Generates deterministic synthetic ProcrastiTracker databases for benchmarks and tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pt-legacy.workspace = true
+
+# For the local date ("today", "yesterday"), which the C++ app files samples under.
+[target.'cfg(windows)'.dependencies.windows-sys]
+workspace = true
+features = ["Win32_Foundation", "Win32_System_SystemInformation"]
+
+[lints]
+workspace = true

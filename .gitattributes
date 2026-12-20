@@ -1,0 +1,2 @@
+# git apply needs the patch byte-exact; keep it LF on every checkout.
+*.patch text eol=lf
