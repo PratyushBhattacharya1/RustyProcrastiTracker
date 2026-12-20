@@ -13,6 +13,8 @@ ProcrastiTracker
 >
 > | Rust crate | Purpose |
 > |---|---|
+> | [`pt-core`](crates/pt-core) | The time tree, days, settings and dates, with no platform code |
+> | [`pt-store`](crates/pt-store) | The SQLite database, `.PT` import and export, and the `pt-db` tool |
 > | [`pt-legacy`](crates/pt-legacy) | Reads and writes the legacy `.PT` database format |
 > | [`pt-gen`](crates/pt-gen) | Generates deterministic synthetic databases |
 > | [`pt-bench`](crates/pt-bench) | Black-box benchmark harness for any build |

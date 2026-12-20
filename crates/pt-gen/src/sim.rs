@@ -7,7 +7,7 @@ use pt_legacy::{DEFAULT_PREFS, Database, Day, DayStamp, Node, cull, pref};
 
 use crate::names;
 use crate::rng::Rng;
-use crate::split::split_sample;
+use pt_core::split::split_sample;
 
 /// Ready-made sizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

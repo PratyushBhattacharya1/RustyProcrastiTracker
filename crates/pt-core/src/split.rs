@@ -1,8 +1,8 @@
-//! How the C++ app turns a sample string into a path of node names.
+//! How a sample string becomes a path of node names.
 //!
-//! This mirrors `addtodatabase()` in `src/nodedb.h`. It moves to the core crate when
-//! the tracker itself is ported; the generator needs it now so its trees take the same
-//! shape real ones do.
+//! This mirrors `addtodatabase()` in the C++ `src/timercallback.h`. The tracker uses it
+//! for every sample, and the generator uses it so its trees take the same shape real
+//! ones do.
 
 /// The C++ `seperators[]`, in its order: when two start at the same place, the one
 /// listed first wins (so `\\` beats `\` and `//` beats `/`).
