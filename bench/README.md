@@ -79,6 +79,29 @@ target\release\pt-gen.exe compare expected.PT actual.PT --ignore-days-from today
 
 `pt-gen stats` works on any `.PT` file, including a real one, and prints only counts.
 
+## The data layer
+
+Until the Rust app runs, `pt-db bench` (in `crates/pt-store`) times its storage on its
+own, in-process, step by step, next to the same work as the C++ app does it:
+
+```powershell
+cargo build --release -p pt-store
+target\release\pt-db.exe bench bench\data\1y.PT bench\data\3y.PT bench\data\10x.PT --runs 5 --out bench\results\<date>-rust-data.md
+```
+
+| Step | What it does |
+|---|---|
+| Read .PT and cull | What the C++ app does on startup: `pt-legacy` reads the file and applies the load-time culling. The Rust app does this only once, to import. |
+| Import: convert, write | Turns that into the Rust tree, then writes a new SQLite file. |
+| Startup: open and load | What the Rust app does on every startup instead of reading `db.PT`. Big files read their day records on up to four threads. |
+| Startup: cull and save | The load-time culling, and saving what it changed. |
+| Autosave | 120 samples (10 minutes at the default settings) over a handful of windows, one of them new, then a save. The C++ app rewrites its whole file every time; the Rust app writes only the changed rows. |
+| Export to .PT | Writing a file the C++ app can load. |
+
+It works on copies in `%TEMP%\pt-db-bench` and prints only counts, never names.
+`pt-db` also converts (`import`, `export`), checks (`check`) and counts (`stats`)
+databases.
+
 ## Caveats
 
 - The C++ baseline is a 32-bit build, as upstream ships it. The Rust port will be

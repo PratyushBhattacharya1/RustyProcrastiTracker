@@ -1,0 +1,625 @@
+//! The tree of everything tracked.
+
+use std::collections::BTreeSet;
+use std::mem;
+
+use crate::{Date, Day};
+
+/// A node's handle within one [`Tree`]. Handles are positions in the tree's arena: they
+/// stay valid until the node is removed and are never reused for another node, but they
+/// mean nothing in another tree or after reloading. [`Node::key`] is what persists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeId(pub(crate) u32);
+
+impl NodeId {
+    /// The node's position in the arena, for side tables indexed by node.
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+pub(crate) const ROOT: NodeId = NodeId(0);
+
+/// One node: an exe, site or window-title piece, depending on its depth.
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub(crate) name: Box<str>,
+    pub(crate) key: u32,
+    pub(crate) parent: Option<NodeId>,
+    /// Sorted by name, names unique.
+    pub(crate) children: Vec<NodeId>,
+    /// Sorted by date, dates unique.
+    pub(crate) days: Vec<Day>,
+    pub(crate) tag: u8,
+    pub(crate) hidden: bool,
+}
+
+impl Node {
+    pub(crate) fn new(name: Box<str>, key: u32, parent: Option<NodeId>) -> Node {
+        Node {
+            name,
+            key,
+            parent,
+            children: Vec::new(),
+            days: Vec::new(),
+            tag: 0,
+            hidden: false,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The node's persistent identity: unique within its tree, the same after saving
+    /// and loading, and never given to another node, even after this one is removed.
+    /// Storage uses it as the row id.
+    pub fn key(&self) -> u32 {
+        self.key
+    }
+
+    /// `None` for the root.
+    pub fn parent(&self) -> Option<NodeId> {
+        self.parent
+    }
+
+    /// The children, sorted by name.
+    pub fn children(&self) -> &[NodeId] {
+        &self.children
+    }
+
+    /// The day records, oldest first, at most one per date.
+    pub fn days(&self) -> &[Day] {
+        &self.days
+    }
+
+    /// The record for `date`, if there is one.
+    pub fn day(&self, date: Date) -> Option<&Day> {
+        self.days
+            .binary_search_by_key(&date, |d| d.date)
+            .ok()
+            .map(|i| &self.days[i])
+    }
+
+    /// Index into the tags; 0 means none of its own (it inherits its parent's).
+    pub fn tag(&self) -> u8 {
+        self.tag
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    pub fn is_leaf(&self) -> bool {
+        self.children.is_empty()
+    }
+}
+
+/// What changed in a tree since storage last saved it, so it can write only that.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    everything: bool,
+    nodes: BTreeSet<NodeId>,
+    removed: BTreeSet<u32>,
+    days: BTreeSet<(NodeId, Date)>,
+    removed_days: BTreeSet<(NodeId, Date)>,
+}
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        !self.everything
+            && self.nodes.is_empty()
+            && self.removed.is_empty()
+            && self.days.is_empty()
+            && self.removed_days.is_empty()
+    }
+
+    /// The whole tree has to be written: it is new, or was replaced wholesale. The other
+    /// lists are empty when this is set.
+    pub fn everything(&self) -> bool {
+        self.everything
+    }
+
+    /// Nodes that are new or whose name, parent, tag or hidden flag changed.
+    pub fn nodes(&self) -> impl ExactSizeIterator<Item = NodeId> + '_ {
+        self.nodes.iter().copied()
+    }
+
+    /// Keys of removed nodes. Their day records are gone with them.
+    pub fn removed_nodes(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
+        self.removed.iter().copied()
+    }
+
+    /// Day records that are new or changed, of nodes that still exist.
+    pub fn days(&self) -> impl ExactSizeIterator<Item = (NodeId, Date)> + '_ {
+        self.days.iter().copied()
+    }
+
+    /// Day records removed from nodes that still exist.
+    pub fn removed_days(&self) -> impl ExactSizeIterator<Item = (NodeId, Date)> + '_ {
+        self.removed_days.iter().copied()
+    }
+
+    pub(crate) fn set_everything(&mut self) {
+        *self = Changes {
+            everything: true,
+            ..Changes::default()
+        };
+    }
+
+    pub(crate) fn node(&mut self, id: NodeId) {
+        if !self.everything {
+            self.nodes.insert(id);
+        }
+    }
+
+    pub(crate) fn day(&mut self, id: NodeId, date: Date) {
+        if !self.everything {
+            self.removed_days.remove(&(id, date));
+            self.days.insert((id, date));
+        }
+    }
+
+    pub(crate) fn day_removed(&mut self, id: NodeId, date: Date) {
+        if !self.everything {
+            self.days.remove(&(id, date));
+            self.removed_days.insert((id, date));
+        }
+    }
+
+    pub(crate) fn node_removed(&mut self, id: NodeId, key: u32) {
+        if self.everything {
+            return;
+        }
+        self.nodes.remove(&id);
+        self.removed.insert(key);
+        for set in [&mut self.days, &mut self.removed_days] {
+            let doomed: Vec<_> = set
+                .range((id, Date::MIN)..=(id, Date::MAX))
+                .copied()
+                .collect();
+            for entry in doomed {
+                set.remove(&entry);
+            }
+        }
+    }
+}
+
+/// Counts that describe a tree's shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shape {
+    pub nodes: usize,
+    pub leaves: usize,
+    pub one_child: usize,
+    pub multi_child: usize,
+    pub days: usize,
+    /// The root alone has depth 1.
+    pub max_depth: usize,
+    pub active_seconds: u64,
+}
+
+/// Why [`Tree::merge_into`] refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeError {
+    /// A node can't be merged into itself.
+    SameNode,
+    /// The root can't be merged into anything.
+    Root,
+    /// Merging a node into its own subtree would leave that subtree nowhere.
+    IntoOwnSubtree,
+    /// One of the nodes was already removed.
+    Removed,
+}
+
+impl std::fmt::Display for MergeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            MergeError::SameNode => "a node can't be merged into itself",
+            MergeError::Root => "the root can't be merged into another node",
+            MergeError::IntoOwnSubtree => "a node can't be merged into its own subtree",
+            MergeError::Removed => "the node was removed",
+        })
+    }
+}
+
+impl std::error::Error for MergeError {}
+
+/// What [`Tree::cull`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CullStats {
+    /// Day records moved from a leaf into its parent.
+    pub days_moved: usize,
+    /// Leaves removed because no days were left on them.
+    pub nodes_removed: usize,
+}
+
+/// Every node, with the root at the top. Each sample names a path from the root (exe,
+/// then site or window-title pieces), and the node at its end gets the time.
+///
+/// Siblings have unique names, and each node has at most one record per date. The tree
+/// keeps track of what it changes (see [`Changes`]).
+#[derive(Clone, Debug)]
+pub struct Tree {
+    pub(crate) nodes: Vec<Option<Node>>,
+    pub(crate) live: usize,
+    pub(crate) next_key: u32,
+    pub(crate) changes: Changes,
+}
+
+impl Default for Tree {
+    fn default() -> Tree {
+        Tree::new()
+    }
+}
+
+impl Tree {
+    /// A tree holding just a root with an empty name. As far as [`Changes`] go,
+    /// everything in it is new.
+    pub fn new() -> Tree {
+        Tree {
+            nodes: vec![Some(Node::new("".into(), 1, None))],
+            live: 1,
+            next_key: 2,
+            changes: Changes {
+                everything: true,
+                ..Changes::default()
+            },
+        }
+    }
+
+    pub fn root(&self) -> NodeId {
+        ROOT
+    }
+
+    /// Nodes in the tree, the root included.
+    pub fn node_count(&self) -> usize {
+        self.live
+    }
+
+    /// The node, or `None` if it was removed (or belongs to a bigger tree).
+    pub fn get(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(id.index())?.as_ref()
+    }
+
+    /// The node. Panics if it was removed.
+    pub fn node(&self, id: NodeId) -> &Node {
+        self.get(id).expect("node was removed")
+    }
+
+    fn node_mut(&mut self, id: NodeId) -> &mut Node {
+        self.nodes[id.index()].as_mut().expect("node was removed")
+    }
+
+    /// Every node, in arena order (parents don't necessarily come first).
+    pub fn ids(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.is_some())
+            .map(|(i, _)| NodeId(i as u32))
+    }
+
+    /// The node and everything below it, parents before children, siblings by name.
+    pub fn descendants(&self, id: NodeId) -> Descendants<'_> {
+        Descendants {
+            tree: self,
+            stack: vec![id],
+        }
+    }
+
+    /// The child of `parent` called `name`.
+    pub fn child(&self, parent: NodeId, name: &str) -> Option<NodeId> {
+        let children = &self.node(parent).children;
+        self.child_position(parent, name).ok().map(|i| children[i])
+    }
+
+    /// Where `name` is or would go among `parent`'s children.
+    fn child_position(&self, parent: NodeId, name: &str) -> Result<usize, usize> {
+        self.node(parent)
+            .children
+            .binary_search_by(|&c| (*self.node(c).name).cmp(name))
+    }
+
+    /// The node at the end of `names`, starting below the root.
+    pub fn find_path<S: AsRef<str>>(&self, names: &[S]) -> Option<NodeId> {
+        names
+            .iter()
+            .try_fold(ROOT, |at, name| self.child(at, name.as_ref()))
+    }
+
+    /// The names from below the root down to `id` (empty for the root).
+    pub fn path(&self, id: NodeId) -> Vec<&str> {
+        let mut path = Vec::new();
+        let mut at = id;
+        while let Some(parent) = self.node(at).parent {
+            path.push(self.node(at).name());
+            at = parent;
+        }
+        path.reverse();
+        path
+    }
+
+    /// The tag that applies to `id`: its own, or else the nearest ancestor's.
+    pub fn effective_tag(&self, id: NodeId) -> u8 {
+        let mut at = id;
+        loop {
+            let node = self.node(at);
+            match node.parent {
+                Some(parent) if node.tag == 0 => at = parent,
+                _ => return node.tag,
+            }
+        }
+    }
+
+    /// Whether `id` is `ancestor` or somewhere below it.
+    pub fn is_within(&self, id: NodeId, ancestor: NodeId) -> bool {
+        let mut at = Some(id);
+        while let Some(n) = at {
+            if n == ancestor {
+                return true;
+            }
+            at = self.node(n).parent;
+        }
+        false
+    }
+
+    pub fn shape(&self) -> Shape {
+        let mut s = Shape::default();
+        let mut stack = vec![(ROOT, 1)];
+        while let Some((id, depth)) = stack.pop() {
+            let node = self.node(id);
+            s.nodes += 1;
+            s.days += node.days.len();
+            s.max_depth = s.max_depth.max(depth);
+            s.active_seconds += node
+                .days
+                .iter()
+                .map(|d| u64::from(d.active_seconds))
+                .sum::<u64>();
+            match node.children.len() {
+                0 => s.leaves += 1,
+                1 => s.one_child += 1,
+                _ => s.multi_child += 1,
+            }
+            stack.extend(node.children.iter().map(|&c| (c, depth + 1)));
+        }
+        s
+    }
+
+    /// What changed since the changes were last cleared.
+    pub fn changes(&self) -> &Changes {
+        &self.changes
+    }
+
+    /// Forgets the changes, once storage has written them.
+    pub fn clear_changes(&mut self) {
+        self.changes = Changes::default();
+    }
+
+    /// Counts everything as changed, so storage rewrites the whole tree.
+    pub fn mark_everything_changed(&mut self) {
+        self.changes.set_everything();
+    }
+
+    fn alloc(&mut self, name: Box<str>, parent: NodeId) -> NodeId {
+        let id = NodeId(u32::try_from(self.nodes.len()).expect("fewer than 2^32 nodes"));
+        let key = self.next_key;
+        self.next_key = key.checked_add(1).expect("fewer than 2^32 node keys");
+        self.nodes.push(Some(Node::new(name, key, Some(parent))));
+        self.live += 1;
+        self.changes.node(id);
+        id
+    }
+
+    /// The child of `parent` called `name`, created (untagged, not hidden) if there is
+    /// none yet.
+    pub fn child_or_insert(&mut self, parent: NodeId, name: &str) -> NodeId {
+        match self.child_position(parent, name) {
+            Ok(i) => self.node(parent).children[i],
+            Err(i) => {
+                let id = self.alloc(name.into(), parent);
+                self.node_mut(parent).children.insert(i, id);
+                id
+            }
+        }
+    }
+
+    /// The node at the end of `names` below the root, creating whatever is missing.
+    pub fn insert_path<S: AsRef<str>>(&mut self, names: &[S]) -> NodeId {
+        names
+            .iter()
+            .fold(ROOT, |at, name| self.child_or_insert(at, name.as_ref()))
+    }
+
+    /// Adds `day` to the node's record for that date, keeping the record's first minute
+    /// (see [`Day::add`]), or stores it as the record if there is none yet.
+    pub fn add_day(&mut self, id: NodeId, day: Day) {
+        let days = &mut self.node_mut(id).days;
+        match days.binary_search_by_key(&day.date, |d| d.date) {
+            Ok(i) => days[i].add(&day),
+            Err(i) => days.insert(i, day),
+        }
+        self.changes.day(id, day.date);
+    }
+
+    /// Removes the node's record for `date`, returning it.
+    pub fn remove_day(&mut self, id: NodeId, date: Date) -> Option<Day> {
+        let days = &mut self.node_mut(id).days;
+        let i = days.binary_search_by_key(&date, |d| d.date).ok()?;
+        let day = days.remove(i);
+        self.changes.day_removed(id, date);
+        Some(day)
+    }
+
+    pub fn set_tag(&mut self, id: NodeId, tag: u8) {
+        let node = self.node_mut(id);
+        if node.tag != tag {
+            node.tag = tag;
+            self.changes.node(id);
+        }
+    }
+
+    pub fn set_hidden(&mut self, id: NodeId, hidden: bool) {
+        let node = self.node_mut(id);
+        if node.hidden != hidden {
+            node.hidden = hidden;
+            self.changes.node(id);
+        }
+    }
+
+    /// Removes the node and everything below it. Returns false, changing nothing, for
+    /// the root or a node that is already gone.
+    pub fn remove(&mut self, id: NodeId) -> bool {
+        let Some(parent) = self.get(id).and_then(|n| n.parent) else {
+            return false;
+        };
+        self.node_mut(parent).children.retain(|&c| c != id);
+        let mut stack = vec![id];
+        while let Some(n) = stack.pop() {
+            let node = self.drop_node(n);
+            stack.extend(node.children);
+        }
+        true
+    }
+
+    /// Takes one node out of the arena; its parent's child list is the caller's job.
+    fn drop_node(&mut self, id: NodeId) -> Node {
+        let node = self.nodes[id.index()].take().expect("node was removed");
+        self.live -= 1;
+        self.changes.node_removed(id, node.key);
+        node
+    }
+
+    /// Moves everything `src` holds into `dst` and removes `src`: its day records add
+    /// up with `dst`'s, and each child moves over, or, if `dst` has one of the same
+    /// name, merges into that one the same way.
+    ///
+    /// The C++ app's `node::merge` copies the children it moves into fresh nodes, so
+    /// they lose their tags and hidden flags; here they keep them.
+    pub fn merge_into(&mut self, src: NodeId, dst: NodeId) -> Result<(), MergeError> {
+        if self.get(src).is_none() || self.get(dst).is_none() {
+            return Err(MergeError::Removed);
+        }
+        if src == dst {
+            return Err(MergeError::SameNode);
+        }
+        let Some(parent) = self.node(src).parent else {
+            return Err(MergeError::Root);
+        };
+        if self.is_within(dst, src) {
+            return Err(MergeError::IntoOwnSubtree);
+        }
+        self.node_mut(parent).children.retain(|&c| c != src);
+        let mut pairs = vec![(src, dst)];
+        let mut merged = Vec::new();
+        while let Some((s, d)) = pairs.pop() {
+            for day in mem::take(&mut self.node_mut(s).days) {
+                self.add_day(d, day);
+            }
+            for child in mem::take(&mut self.node_mut(s).children) {
+                match self.child_position(d, &self.node(child).name) {
+                    Ok(i) => pairs.push((child, self.node(d).children[i])),
+                    Err(i) => {
+                        self.node_mut(d).children.insert(i, child);
+                        self.node_mut(child).parent = Some(d);
+                        self.changes.node(child);
+                    }
+                }
+            }
+            merged.push(s);
+        }
+        for s in merged {
+            self.drop_node(s);
+        }
+        Ok(())
+    }
+
+    /// Adds another tree into this one, like the C++ "merge database" command: day
+    /// records add up node by node, and nodes this tree lacks are created.
+    ///
+    /// New nodes start untagged and visible, as in the C++ app: the other tree's tag
+    /// numbers may refer to different tags.
+    pub fn merge_tree(&mut self, other: &Tree) {
+        let mut pairs = vec![(ROOT, ROOT)];
+        while let Some((theirs, ours)) = pairs.pop() {
+            let node = other.node(theirs);
+            for &day in &node.days {
+                self.add_day(ours, day);
+            }
+            for &child in &node.children {
+                let mine = self.child_or_insert(ours, other.node(child).name());
+                pairs.push((child, mine));
+            }
+        }
+    }
+
+    /// Folds short leaf days into their parents, as the C++ app does every time it
+    /// loads a database (`node::load`):
+    ///
+    /// * Children are dealt with before their parent.
+    /// * A node without children (a leaf) moves each record with fewer than
+    ///   `threshold` active seconds into its parent's record for that date.
+    /// * A leaf left without records is removed, so its parent may become a leaf and
+    ///   get the same treatment in the same pass.
+    /// * The root stays as it is.
+    ///
+    /// No time or count is lost, only moved up, and a second pass changes nothing.
+    /// The C++ app goes through children in hash table order; when a parent has no
+    /// record for a date and several children move one there, the first one's first
+    /// minute is kept, so that minute is the only thing the order can change.
+    pub fn cull(&mut self, threshold: u32) -> CullStats {
+        let mut stats = CullStats::default();
+        // Each frame: a node and how many of its children have been visited.
+        let mut stack = vec![(ROOT, 0usize)];
+        while let Some(&mut (id, ref mut visited)) = stack.last_mut() {
+            if let Some(&child) = self.node(id).children.get(*visited) {
+                *visited += 1;
+                stack.push((child, 0));
+                continue;
+            }
+            stack.pop();
+            // Children removed below were left in the list to keep the indices above
+            // stable; drop them now.
+            let mut children = mem::take(&mut self.node_mut(id).children);
+            children.retain(|c| self.nodes[c.index()].is_some());
+            let node = self.node_mut(id);
+            node.children = children;
+            let Some(parent) = node.parent else { continue };
+            if !node.children.is_empty() {
+                continue;
+            }
+            let (short, long): (Vec<Day>, Vec<Day>) = mem::take(&mut node.days)
+                .into_iter()
+                .partition(|d| d.active_seconds < threshold);
+            node.days = long;
+            let emptied = node.days.is_empty();
+            for day in short {
+                self.changes.day_removed(id, day.date);
+                self.add_day(parent, day);
+                stats.days_moved += 1;
+            }
+            if emptied {
+                self.drop_node(id);
+                stats.nodes_removed += 1;
+            }
+        }
+        stats
+    }
+}
+
+/// See [`Tree::descendants`].
+pub struct Descendants<'a> {
+    tree: &'a Tree,
+    stack: Vec<NodeId>,
+}
+
+impl Iterator for Descendants<'_> {
+    type Item = NodeId;
+
+    fn next(&mut self) -> Option<NodeId> {
+        let id = self.stack.pop()?;
+        self.stack
+            .extend(self.tree.node(id).children.iter().rev().copied());
+        Some(id)
+    }
+}

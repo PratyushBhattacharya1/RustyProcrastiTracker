@@ -1,0 +1,19 @@
+[package]
+name = "pt-store"
+description = "ProcrastiTracker's SQLite storage, with import from and export to legacy .PT files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pt-core.workspace = true
+pt-legacy.workspace = true
+rusqlite.workspace = true
+
+[dev-dependencies]
+pt-gen = { path = "../pt-gen" }
+
+[lints]
+workspace = true

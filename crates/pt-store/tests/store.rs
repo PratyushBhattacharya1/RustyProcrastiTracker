@@ -1,0 +1,582 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use pt_core::{Database, Date, Day, Settings, Tree};
+use pt_gen::{Preset, generate};
+use pt_legacy::compare::{CompareOptions, compare};
+use pt_legacy::{DayStamp, cull};
+use pt_store::{
+    DB_FILE, Error, LEGACY_FILE, Origin, Store, export_legacy, import_legacy, legacy,
+    open_or_import, schema,
+};
+
+/// A fresh folder under the system temp folder, removed when dropped.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> TempDir {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("pt-store-test-{}-{n}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn generated(preset: Preset) -> pt_legacy::Database {
+    generate(&preset.config(7, DayStamp::from_ymd(2026, 12, 19).unwrap()))
+}
+
+fn date(s: &str) -> Date {
+    s.parse().unwrap()
+}
+
+fn sample(on: &str, secs: u32) -> Day {
+    Day {
+        first_minute: 600,
+        active_seconds: secs,
+        keys: 3,
+        ..Day::new(date(on))
+    }
+}
+
+/// Saves, reopens and loads, checking the load needed no repairs.
+fn reload(path: &Path) -> Database {
+    let mut store = Store::open(path).unwrap();
+    let (db, report) = store.load().unwrap();
+    assert!(report.is_clean(), "{report:?}");
+    db
+}
+
+fn assert_same(expected: &pt_legacy::Database, actual: &pt_legacy::Database) {
+    let c = compare(expected, actual, CompareOptions::default());
+    assert!(c.is_identical(), "{}", c.summary(10));
+}
+
+/// Checks the declared foreign keys hold, though the store doesn't enforce them.
+fn assert_consistent(store: &Store) {
+    let conn = store.connection();
+    let broken: i64 = conn
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(broken, 0, "rows pointing at missing nodes");
+    let roots: i64 = conn
+        .query_row("SELECT count(*) FROM nodes WHERE parent IS NULL", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(roots, 1);
+    let ok: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ok, "ok");
+}
+
+#[test]
+fn generated_databases_round_trip_through_sqlite() {
+    for preset in [Preset::Tiny, Preset::Year] {
+        let dir = TempDir::new("round-trip");
+        let original = generated(preset);
+        let (mut db, report) = import_legacy(&original);
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(
+            report.culled,
+            Default::default(),
+            "pt-gen output is already culled"
+        );
+        let store = Store::create(&dir.path(DB_FILE), &mut db).unwrap();
+        assert!(db.tree.changes().is_empty());
+        assert_consistent(&store);
+        drop(store);
+
+        let loaded = reload(&dir.path(DB_FILE));
+        assert_eq!(loaded.settings, db.settings);
+        assert_eq!(loaded.tree.shape(), db.tree.shape());
+        assert!(loaded.tree.changes().is_empty());
+        let (exported, export_report) = export_legacy(&loaded);
+        assert_eq!(export_report, Default::default());
+        assert_same(&original, &exported);
+    }
+}
+
+/// Sorts every child list by name, the order the Rust tree keeps, so the legacy
+/// culling model visits children in the same order.
+fn sort_children(root: &mut pt_legacy::Node) {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        node.children.sort_by(|a, b| a.name.cmp(&b.name));
+        stack.extend(node.children.iter_mut());
+    }
+}
+
+/// Adds work for the load-time culling to a generated (already culled) tree: new
+/// leaves with short days, and short days on existing leaves, some on dates their
+/// parent has a record for and some not.
+fn add_cullable_days(root: &mut pt_legacy::Node) {
+    let mut n = 0u32;
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        n += 1;
+        let first = node.days.first().map(|d| d.day);
+        if let Some(day) = first {
+            if n.is_multiple_of(7) {
+                let mut leaf = pt_legacy::Node::new(&format!("short {n}"));
+                for (i, secs) in [(0, 30), (1, 299), (2, 300), (40, 10)] {
+                    leaf.days.push(pt_legacy::Day {
+                        day: day.add_days(-i).unwrap(),
+                        first_minute: (n % 1400) as u16,
+                        active_seconds: secs,
+                        keys: 2,
+                        ..pt_legacy::Day::default()
+                    });
+                }
+                node.children.push(leaf);
+            }
+            if n.is_multiple_of(11) {
+                // Only short days, one level down: both levels cull away.
+                let mut sub = pt_legacy::Node::new("sub");
+                sub.days.push(pt_legacy::Day {
+                    day,
+                    first_minute: 7,
+                    active_seconds: 100,
+                    left_clicks: 1,
+                    ..pt_legacy::Day::default()
+                });
+                let mut brief = pt_legacy::Node::new(&format!("brief {n}"));
+                brief.days.push(pt_legacy::Day {
+                    day: day.add_days(-3).unwrap(),
+                    active_seconds: 50,
+                    ..pt_legacy::Day::default()
+                });
+                brief.children.push(sub);
+                node.children.push(brief);
+            }
+            if n.is_multiple_of(5) && node.children.is_empty() {
+                node.days.push(pt_legacy::Day {
+                    day: day.add_days(-500).unwrap(),
+                    active_seconds: 15,
+                    ..pt_legacy::Day::default()
+                });
+            }
+        }
+        stack.extend(node.children.iter_mut());
+    }
+}
+
+#[test]
+fn import_culls_exactly_like_the_cpp_load() {
+    let mut original = generated(Preset::Year);
+    add_cullable_days(&mut original.root);
+
+    let mut expected = original.clone();
+    sort_children(&mut expected.root);
+    cull::apply_load_culling(&mut expected.root, original.prefs[pt_legacy::pref::CULL]);
+
+    let (db, report) = import_legacy(&original);
+    assert!(report.culled.days_moved > 100, "{:?}", report.culled);
+    assert!(report.culled.nodes_removed > 10, "{:?}", report.culled);
+    assert_same(&expected, &export_legacy(&db).0);
+}
+
+#[test]
+fn saves_write_only_what_changed() {
+    let dir = TempDir::new("incremental");
+    let path = dir.path(DB_FILE);
+    let (mut db, _) = import_legacy(&generated(Preset::Tiny));
+    let mut store = Store::create(&path, &mut db).unwrap();
+    let nodes_before = db.tree.node_count();
+
+    // A minute of tracking: two samples on an existing node, one on a new path.
+    let existing = db
+        .tree
+        .ids()
+        .find(|&id| db.tree.node(id).is_leaf())
+        .unwrap();
+    let existing_path: Vec<String> = db
+        .tree
+        .path(existing)
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    db.tree.add_day(existing, sample("2026-12-20", 5));
+    db.tree.add_day(existing, sample("2026-12-20", 5));
+    let new = db.tree.insert_path(&["newapp", "A new window"]);
+    db.tree.add_day(new, sample("2026-12-20", 5));
+    let stats = store.save(&mut db).unwrap();
+    assert_eq!((stats.nodes_written, stats.days_written), (2, 2));
+    assert_eq!((stats.nodes_deleted, stats.days_deleted), (0, 0));
+    assert!(!stats.settings_written);
+    assert!(db.tree.changes().is_empty());
+    // Nothing new: nothing written.
+    assert_eq!(store.save(&mut db).unwrap(), Default::default());
+    assert_consistent(&store);
+    drop(store);
+
+    let loaded = reload(&path);
+    assert_eq!(loaded.tree.node_count(), nodes_before + 2);
+    let again = loaded.tree.find_path(&existing_path).unwrap();
+    assert_eq!(
+        loaded
+            .tree
+            .node(again)
+            .day(date("2026-12-20"))
+            .unwrap()
+            .active_seconds,
+        10
+    );
+    let new_again = loaded.tree.find_path(&["newapp", "A new window"]).unwrap();
+    assert_eq!(loaded.tree.node(new_again).key(), db.tree.node(new).key());
+    assert_same(&export_legacy(&db).0, &export_legacy(&loaded).0);
+}
+
+#[test]
+fn edits_persist_removals_merges_tags_and_culling() {
+    let dir = TempDir::new("edits");
+    let path = dir.path(DB_FILE);
+    let (mut db, _) = import_legacy(&generated(Preset::Tiny));
+    let mut store = Store::create(&path, &mut db).unwrap();
+
+    let tree = &mut db.tree;
+    let top: Vec<_> = tree.node(tree.root()).children().to_vec();
+    assert!(top.len() >= 4);
+    let removed_days = tree
+        .descendants(top[0])
+        .map(|id| tree.node(id).days().len())
+        .sum::<usize>();
+    tree.remove(top[0]);
+    tree.merge_into(top[1], top[2]).unwrap();
+    tree.set_tag(top[3], 5);
+    tree.set_hidden(top[3], true);
+    let short = tree.insert_path(&["brief visit"]);
+    tree.add_day(short, sample("2026-12-20", 10));
+    let culled = tree.cull(300);
+    assert_eq!(culled.nodes_removed, 1);
+    let stats = store.save(&mut db).unwrap();
+    assert!(stats.nodes_deleted > 2, "{stats:?}");
+    assert!(stats.days_deleted >= removed_days, "{stats:?}");
+    assert_consistent(&store);
+    drop(store);
+
+    let loaded = reload(&path);
+    assert_same(&export_legacy(&db).0, &export_legacy(&loaded).0);
+    assert_eq!(loaded.tree.node_count(), db.tree.node_count());
+    let root_today = loaded.tree.node(loaded.tree.root()).day(date("2026-12-20"));
+    assert_eq!(root_today.map(|d| d.active_seconds), Some(10));
+}
+
+#[test]
+fn settings_and_tags_persist() {
+    let dir = TempDir::new("settings");
+    let path = dir.path(DB_FILE);
+    let mut db = Database::default();
+    let mut store = Store::create(&path, &mut db).unwrap();
+    db.settings.day_start_hour = 4;
+    db.settings.controller_counts_as_input = true;
+    db.settings.tags[3].name = "reading ✓".into();
+    db.settings.tags[3].color = pt_core::Rgb::new(1, 2, 3);
+    let stats = store.save(&mut db).unwrap();
+    assert!(stats.settings_written);
+    assert!(!store.save(&mut db).unwrap().settings_written);
+    drop(store);
+    assert_eq!(reload(&path).settings, db.settings);
+}
+
+#[test]
+fn a_failed_save_keeps_its_changes_for_the_next_try() {
+    let dir = TempDir::new("failed-save");
+    let path = dir.path(DB_FILE);
+    let mut db = Database::default();
+    let mut store = Store::create(&path, &mut db).unwrap();
+    store
+        .connection()
+        .busy_timeout(std::time::Duration::ZERO)
+        .unwrap();
+    let n = db.tree.insert_path(&["app"]);
+    db.tree.add_day(n, sample("2026-12-20", 50));
+
+    let blocker = rusqlite::Connection::open(&path).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(matches!(store.save(&mut db), Err(Error::Sqlite(_))));
+    assert!(!db.tree.changes().is_empty());
+    blocker.execute_batch("ROLLBACK").unwrap();
+    drop(blocker);
+
+    let stats = store.save(&mut db).unwrap();
+    assert_eq!((stats.nodes_written, stats.days_written), (1, 1));
+    drop(store);
+    assert!(reload(&path).tree.find_path(&["app"]).is_some());
+}
+
+#[test]
+fn refuses_files_that_are_not_ours_or_too_new() {
+    let dir = TempDir::new("schema");
+    let other = dir.path("other.sqlite");
+    let conn = rusqlite::Connection::open(&other).unwrap();
+    conn.execute_batch("CREATE TABLE t (x)").unwrap();
+    drop(conn);
+    assert!(matches!(Store::open(&other), Err(Error::NotOurs)));
+
+    let garbage = dir.path("garbage.sqlite");
+    std::fs::write(&garbage, vec![0x42u8; 4096]).unwrap();
+    assert!(matches!(Store::open(&garbage), Err(Error::NotOurs)));
+
+    let newer = dir.path("newer.sqlite");
+    let mut db = Database::default();
+    drop(Store::create(&newer, &mut db).unwrap());
+    let conn = rusqlite::Connection::open(&newer).unwrap();
+    conn.pragma_update(None, "user_version", schema::SCHEMA_VERSION + 1)
+        .unwrap();
+    drop(conn);
+    assert!(matches!(Store::open(&newer), Err(Error::NewerSchema(2))));
+
+    let store = Store::open(&dir.path("fresh.sqlite")).unwrap();
+    let conn = store.connection();
+    let app_id: i64 = conn
+        .pragma_query_value(None, "application_id", |r| r.get(0))
+        .unwrap();
+    assert_eq!(app_id, schema::APPLICATION_ID);
+    let mode: String = conn
+        .pragma_query_value(None, "journal_mode", |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+}
+
+#[test]
+fn create_never_overwrites_and_replaces_leftovers() {
+    let dir = TempDir::new("create");
+    let path = dir.path(DB_FILE);
+    std::fs::write(dir.path("db.sqlite.tmp"), b"left over from a crash").unwrap();
+    let mut db = Database::default();
+    drop(Store::create(&path, &mut db).unwrap());
+    assert!(!dir.path("db.sqlite.tmp").exists());
+    assert!(matches!(
+        Store::create(&path, &mut db),
+        Err(Error::Exists(_))
+    ));
+    // An empty database loads as a tree with just its root.
+    let loaded = reload(&path);
+    assert_eq!(loaded.tree.node_count(), 1);
+}
+
+#[test]
+fn first_run_imports_the_cpp_database_once_and_leaves_it_alone() {
+    let dir = TempDir::new("first-run");
+    let legacy_path = dir.path(LEGACY_FILE);
+    let original = generated(Preset::Tiny);
+    pt_legacy::write_file(&original, &legacy_path).unwrap();
+    let legacy_bytes = std::fs::read(&legacy_path).unwrap();
+
+    let opened = open_or_import(&dir.0).unwrap();
+    assert!(matches!(opened.origin, Origin::Imported(ref r) if r.is_clean()));
+    assert_same(&original, &export_legacy(&opened.db).0);
+    let imported_from: String = opened
+        .store
+        .connection()
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'imported_from'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(imported_from, "db.PT");
+    drop(opened);
+
+    let reopened = open_or_import(&dir.0).unwrap();
+    assert!(matches!(reopened.origin, Origin::Opened(ref r) if r.is_clean()));
+    assert_eq!(reopened.culled, Default::default());
+    assert_same(&original, &export_legacy(&reopened.db).0);
+    assert_eq!(std::fs::read(&legacy_path).unwrap(), legacy_bytes);
+
+    let empty = TempDir::new("first-run-empty");
+    let created = open_or_import(&empty.0).unwrap();
+    assert!(matches!(created.origin, Origin::Created));
+    assert_eq!(created.db.settings, Settings::default());
+    assert!(empty.path(DB_FILE).exists());
+}
+
+#[test]
+fn unreadable_cpp_database_is_an_error_not_a_fresh_start() {
+    let dir = TempDir::new("bad-legacy");
+    std::fs::write(dir.path(LEGACY_FILE), b"not a database").unwrap();
+    assert!(matches!(open_or_import(&dir.0), Err(Error::Legacy(_))));
+    assert!(!dir.path(DB_FILE).exists());
+}
+
+#[test]
+fn backup_is_a_loadable_copy() {
+    let dir = TempDir::new("backup");
+    let (mut db, _) = import_legacy(&generated(Preset::Tiny));
+    let store = Store::create(&dir.path(DB_FILE), &mut db).unwrap();
+    let backup = dir.path("backup.sqlite");
+    store.backup_to(&backup).unwrap();
+    assert!(matches!(store.backup_to(&backup), Err(Error::Exists(_))));
+    assert_same(&export_legacy(&db).0, &export_legacy(&reload(&backup)).0);
+}
+
+#[test]
+fn import_repairs_what_old_or_damaged_files_hold() {
+    let mut original = pt_legacy::Database::default();
+    let day = |stamp: DayStamp, secs| pt_legacy::Day {
+        day: stamp,
+        active_seconds: secs,
+        ..pt_legacy::Day::default()
+    };
+    let d1 = DayStamp::from_ymd(2026, 12, 18).unwrap();
+    let mut a1 = pt_legacy::Node::new("dup");
+    a1.days.push(day(d1, 400));
+    let mut a2 = pt_legacy::Node::new("dup");
+    a2.days.push(day(d1, 500));
+    a2.tag = 99; // no such tag
+    let mut ansi = pt_legacy::Node {
+        name: b"caf\xe9 \x93menu\x94".to_vec(), // Windows-1252, not UTF-8
+        ..pt_legacy::Node::default()
+    };
+    ansi.days.push(day(d1, 600));
+    ansi.days.push(day(DayStamp(0), 600)); // no such date
+    original.root.children = vec![a1, a2, ansi];
+
+    let (db, report) = import_legacy(&original);
+    assert_eq!(report.repaired_names, 1);
+    assert_eq!(report.invalid_tags, 1);
+    assert_eq!(report.invalid_dates, 1);
+    assert_eq!(report.repairs.merged_siblings, 1);
+    assert_eq!(report.repairs.merged_days, 1);
+    let dup = db.tree.find_path(&["dup"]).unwrap();
+    assert_eq!(db.tree.node(dup).days()[0].active_seconds, 900);
+    assert!(db.tree.find_path(&["café “menu”"]).is_some());
+}
+
+#[test]
+fn decoding_keeps_utf8_and_reads_stray_bytes_as_windows_1252() {
+    let mut repaired = 0;
+    assert!(matches!(
+        legacy::decode("naïve ✓".as_bytes(), &mut repaired),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    assert_eq!(repaired, 0);
+    // A title cut in the middle of a UTF-8 sequence keeps everything before it.
+    let mut cut = "tab ✓".as_bytes().to_vec();
+    cut.pop();
+    assert_eq!(legacy::decode(&cut, &mut repaired), "tab \u{e2}\u{0153}");
+    assert_eq!(
+        legacy::decode(b"\x80\x81\x9f\xff", &mut repaired),
+        "€\u{81}Ÿÿ"
+    );
+    assert_eq!(repaired, 2);
+}
+
+#[test]
+fn export_skips_what_the_format_cannot_hold() {
+    let mut db = Database::default();
+    let n = db.tree.insert_path(&["old"]);
+    db.tree.add_day(n, sample("1999-12-31", 500));
+    db.tree.add_day(n, sample("2000-01-01", 500));
+    db.settings.tags[0].name = "a tag name that is far too long for the old format".into();
+    let (legacy, report) = export_legacy(&db);
+    assert_eq!(report.skipped_days, 1);
+    assert_eq!(report.shortened_tag_names, 1);
+    assert_eq!(legacy.root.children[0].days.len(), 1);
+    assert_eq!(legacy.tags[0].name_bytes().len(), 31);
+}
+
+#[test]
+fn an_empty_tree_round_trips() {
+    let mut db = Database {
+        settings: Settings::default(),
+        tree: Tree::new(),
+    };
+    let (legacy, _) = export_legacy(&db);
+    let (back, report) = import_legacy(&legacy);
+    assert!(report.is_clean());
+    assert_eq!(back.tree.node_count(), 1);
+    let dir = TempDir::new("empty");
+    drop(Store::create(&dir.path(DB_FILE), &mut db).unwrap());
+    assert_eq!(reload(&dir.path(DB_FILE)).tree.node_count(), 1);
+}
+
+#[test]
+fn large_key_ranges_load_in_parallel_and_completely() {
+    // Keys this far apart make the load split day records across several readers.
+    let mut b = pt_core::TreeBuilder::new(1, "", true);
+    let mut expected_days = 0;
+    let mut key = 1u32;
+    for i in 0..40u32 {
+        let parent = key;
+        key += 3_000 + i * 997;
+        b.node(
+            key,
+            Some(if i.is_multiple_of(3) { 1 } else { parent }),
+            &format!("node {i}"),
+            0,
+            false,
+        );
+        for d in 0..=(i % 5) {
+            b.day(key, sample(&format!("2026-12-{:02}", 10 + d), 60 + i));
+            expected_days += 1;
+        }
+    }
+    // The highest key a load keeps, with a day on the root too.
+    b.node(pt_core::MAX_KEY, Some(1), "last", 0, false);
+    b.day(pt_core::MAX_KEY, sample("2026-12-01", 5));
+    b.day(1, sample("2026-12-01", 7));
+    expected_days += 2;
+    let (tree, report) = b.build();
+    assert!(report.is_clean(), "{report:?}");
+    let mut db = Database {
+        settings: Settings::default(),
+        tree,
+    };
+
+    let dir = TempDir::new("parallel");
+    let path = dir.path(DB_FILE);
+    drop(Store::create(&path, &mut db).unwrap());
+    let loaded = reload(&path);
+    assert_eq!(loaded.tree.shape().days, expected_days);
+    assert_eq!(loaded.tree.shape(), db.tree.shape());
+    assert_same(&export_legacy(&db).0, &export_legacy(&loaded).0);
+    let last = loaded.tree.find_path(&["last"]).unwrap();
+    assert_eq!(loaded.tree.node(last).key(), pt_core::MAX_KEY);
+}
+
+#[test]
+fn a_missing_root_row_gets_a_new_root_instead_of_an_empty_tree() {
+    let dir = TempDir::new("missing-root");
+    let path = dir.path(DB_FILE);
+    let (mut db, _) = import_legacy(&generated(Preset::Tiny));
+    drop(Store::create(&path, &mut db).unwrap());
+    let root_days = db.tree.node(db.tree.root()).days().len();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM nodes WHERE parent IS NULL")
+        .unwrap();
+    drop(conn);
+
+    // Startup loads, repairs and saves.
+    let opened = open_or_import(&dir.0).unwrap();
+    let Origin::Opened(report) = &opened.origin else {
+        panic!("expected an existing database");
+    };
+    assert_eq!(report.repairs.rekeyed, 1, "{report:?}");
+    assert!(report.repairs.orphans > 0, "{report:?}");
+    assert_eq!(opened.db.tree.node_count(), db.tree.node_count());
+    assert_consistent(&opened.store);
+    drop(opened);
+
+    // Only the old root's own day records are gone with it.
+    let loaded = reload(&path);
+    assert_eq!(loaded.tree.node_count(), db.tree.node_count());
+    assert_eq!(loaded.tree.shape().days, db.tree.shape().days - root_days);
+}

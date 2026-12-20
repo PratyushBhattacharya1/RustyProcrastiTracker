@@ -10,7 +10,6 @@
 pub mod names;
 pub mod rng;
 mod sim;
-pub mod split;
 
 pub use sim::{Config, Preset, generate};
 

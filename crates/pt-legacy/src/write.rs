@@ -15,9 +15,12 @@ pub fn write_file(db: &Database, path: impl AsRef<Path>) -> io::Result<()> {
 
 /// Writes a gzip-compressed version 14 database and hands back the sink.
 pub fn write_to<W: Write>(db: &Database, sink: W) -> io::Result<W> {
-    let mut gz = GzEncoder::new(sink, Compression::fast());
-    write_uncompressed(db, &mut gz)?;
-    gz.finish()
+    // The format is mostly 4-byte fields, and the encoder has a cost per write, so it
+    // gets them in larger pieces.
+    let mut buffered =
+        BufWriter::with_capacity(64 * 1024, GzEncoder::new(sink, Compression::fast()));
+    write_uncompressed(db, &mut buffered)?;
+    buffered.into_inner().map_err(|e| e.into_error())?.finish()
 }
 
 /// Writes a version 14 database without compression, the bytes `gzread` would yield.
