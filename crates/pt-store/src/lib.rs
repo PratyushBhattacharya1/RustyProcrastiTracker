@@ -53,6 +53,10 @@ pub enum Error {
     Exists(PathBuf),
     /// A row holds something no version of this crate writes.
     Corrupt(String),
+    /// SQLite's write-ahead log for the database is there, but the database isn't. It
+    /// may hold the latest changes, and a new database next to it would make SQLite
+    /// delete or replay it, so nothing is created until it is moved away.
+    OrphanedLog(PathBuf),
 }
 
 impl fmt::Display for Error {
@@ -70,6 +74,11 @@ impl fmt::Display for Error {
             ),
             Error::Exists(p) => write!(f, "{} already exists", p.display()),
             Error::Corrupt(what) => write!(f, "the database is damaged: {what}"),
+            Error::OrphanedLog(p) => write!(
+                f,
+                "{} is there without the database it belongs to",
+                p.display()
+            ),
         }
     }
 }
@@ -79,7 +88,7 @@ impl Error {
     /// backup is the way out. A full disk or a file another program has locked is not.
     pub fn is_damage(&self) -> bool {
         match self {
-            Error::Corrupt(_) | Error::NotOurs => true,
+            Error::Corrupt(_) | Error::NotOurs | Error::OrphanedLog(_) => true,
             Error::Sqlite(e) => matches!(
                 e.sqlite_error_code(),
                 Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
@@ -744,12 +753,17 @@ pub struct Opened {
 ///   with the same culling. `db.PT` itself is never changed.
 /// * Otherwise creates an empty `db.sqlite`.
 ///
-/// A `db.PT` that can't be read is an error, not a reason to start empty.
+/// Settings out of their ranges are clamped before culling (the C++ app takes them as
+/// they are, so a damaged culling setting there can cull nearly everything).
+///
+/// A `db.PT` that can't be read is an error, not a reason to start empty, and so is a
+/// write-ahead log without its database ([`Error::OrphanedLog`]).
 pub fn open_or_import(dir: &Path) -> Result<Opened, Error> {
     let path = dir.join(DB_FILE);
     if path.exists() {
         let mut store = Store::open(&path)?;
         let (mut db, report) = store.load()?;
+        db.settings.clamp_to_ranges();
         let culled = db.tree.cull(db.settings.cull_seconds);
         store.save(&mut db)?;
         return Ok(Opened {
@@ -758,6 +772,10 @@ pub fn open_or_import(dir: &Path) -> Result<Opened, Error> {
             origin: Origin::Opened(report),
             culled,
         });
+    }
+    let log = dir.join(format!("{DB_FILE}-wal"));
+    if log.exists() {
+        return Err(Error::OrphanedLog(log));
     }
     let legacy_path = dir.join(LEGACY_FILE);
     if legacy_path.exists() {

@@ -43,8 +43,18 @@ the measured runs start from `db.sqlite`, as every start after the first does.
 
 - **Saving** is where the Rust app is far ahead. It writes only the rows that changed;
   the C++ app rewrites its whole file at every autosave (every 10 minutes by default
-  while there is something to save). At 10x that is 294 ms of CPU each time, against
-  0.13 ms.
+  while there is something to save), 294 ms each time at 10x. The Rust row above times
+  a save of whatever the app tracked in its 30 s run, which is little, or nothing if the
+  workstation is locked (the lock screen isn't tracked). For a full autosave interval,
+  `pt-db bench` (in-process, 120 samples then a save) measures 1.3 to 2.2 ms
+  ([`2026-12-20-rust-data.md`](2026-12-20-rust-data.md)).
+- **The daily backup** is the one save that costs more: the first save of each day
+  copies the database first. `pt-db bench` measures that copy at 16.8 / 39.7 / 193 ms
+  for 1y / 3y / 10x ([`2026-12-20-rust-data-backup.md`](2026-12-20-rust-data-backup.md),
+  a later run in which every step was 30 to 50% slower than in the earlier data-layer
+  report, so the machine was probably clocked lower). The black-box runs reuse their
+  data folder, so none of them made it. Once a day, it costs less than one autosave of
+  the C++ app.
 - **Startup** is slower. On the small databases the difference is within the noise of
   process launch: four extra launches on a tiny database used 31 to 125 ms of CPU,
   almost all of it kernel time on the main thread. At 10x it is real. The data layer

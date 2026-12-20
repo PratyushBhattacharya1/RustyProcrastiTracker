@@ -1,6 +1,7 @@
 //! The hidden main window: the tray icon and its menu, the message loop, and the
 //! messages the other threads and the benchmark harness send.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -98,11 +99,30 @@ pub fn create(class: &str) -> Result<HWND, String> {
     }
 }
 
-/// The app's icon, at the size the system uses for large or small icons.
+thread_local! {
+    /// The app's icons, small and large, once loaded. An icon from `LoadIconMetric`
+    /// belongs to whoever loaded it, so loading one per use would leak each of them.
+    static ICONS: Cell<[Option<HICON>; 2]> = const { Cell::new([None; 2]) };
+}
+
+/// The app's icon, at the size the system uses for large or small icons. Loaded once
+/// and kept for as long as the app runs.
 pub fn icon(large: bool) -> HICON {
-    let size = if large { LIM_LARGE } else { LIM_SMALL };
-    // SAFETY: loads a resource of this executable.
-    unsafe { LoadIconMetric(Some(instance()), resource(IDI_APP), size) }.unwrap_or_default()
+    ICONS.with(|icons| {
+        let mut all = icons.get();
+        if let Some(icon) = all[usize::from(large)] {
+            return icon;
+        }
+        let size = if large { LIM_LARGE } else { LIM_SMALL };
+        // SAFETY: loads a resource of this executable.
+        let loaded = unsafe { LoadIconMetric(Some(instance()), resource(IDI_APP), size) };
+        let Ok(icon) = loaded else {
+            return HICON::default();
+        };
+        all[usize::from(large)] = Some(icon);
+        icons.set(all);
+        icon
+    })
 }
 
 fn tray_data(window: HWND) -> NOTIFYICONDATAW {

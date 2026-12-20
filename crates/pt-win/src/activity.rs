@@ -17,6 +17,7 @@ use std::time::Duration;
 use pt_core::track::RawInput;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KillTimer, MSG,
     MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, SetTimer,
@@ -69,9 +70,9 @@ impl Activity {
 
     /// Notes an input event at `now_ms`. If the one before it was more than the idle
     /// setting ago, tells the main window how long the pause was, which decides whether
-    /// it counts as away time.
+    /// it counts as away time. An event older than the last one changes nothing.
     pub fn input(&self, now_ms: u64) {
-        let before = self.last_input_ms.swap(now_ms, Relaxed);
+        let before = self.last_input_ms.fetch_max(now_ms, Relaxed);
         let pause = u32::try_from(now_ms.saturating_sub(before) / 1000).unwrap_or(u32::MAX);
         if pause > self.idle_seconds.load(Relaxed) {
             let window = self.notify.load(Relaxed);
@@ -94,6 +95,11 @@ impl Activity {
         now_ms.saturating_sub(self.last_input_ms.load(Relaxed))
     }
 
+    /// When the last input was, on the [`tick_ms`] clock.
+    pub fn last_input_ms(&self) -> u64 {
+        self.last_input_ms.load(Relaxed)
+    }
+
     /// The input counted since the last call, resetting the counts.
     pub fn take_input(&self) -> RawInput {
         RawInput {
@@ -103,6 +109,23 @@ impl Activity {
             wheel_delta: self.wheel_delta.swap(0, Relaxed),
         }
     }
+}
+
+/// When Windows last saw keyboard or mouse input in this session, on the [`tick_ms`]
+/// clock, given that clock's `now_ms`. Doesn't depend on the hooks.
+pub fn system_last_input_ms(now_ms: u64) -> Option<u64> {
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: info is a valid LASTINPUTINFO with its size filled in.
+    if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+        return None;
+    }
+    // dwTime is on the GetTickCount clock: the low 32 bits of GetTickCount64, wrapping
+    // every 49.7 days.
+    let ago = (now_ms as u32).wrapping_sub(info.dwTime);
+    Some(now_ms.saturating_sub(u64::from(ago)))
 }
 
 thread_local! {
@@ -222,7 +245,9 @@ impl HookThread {
                 }
                 // A thread timer that retries while putting the hooks back in fails:
                 // without them the user looks idle, nothing gets recorded, so nothing
-                // gets saved, and saving is what normally triggers a reinstall.
+                // gets saved, and saving is what normally triggers a reinstall. (Hooks
+                // that Windows removed without telling are noticed by the main thread,
+                // in `App::check_hooks`.)
                 let mut retry = 0;
                 // SAFETY: msg is a valid MSG to fill, messages are dispatched as usual, and
                 // the timer is this thread's own.

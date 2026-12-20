@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use crate::activity::{ACTIVITY, HookThread};
+use crate::activity::{self, ACTIVITY, HookThread};
 use crate::dialogs;
 use crate::sampler::{Observation, Sampler};
 use crate::util::{Config, local_now, message, tick_ms};
@@ -58,7 +58,13 @@ pub struct App {
     warnings: Vec<String>,
     /// Whether the last save failed, so a failing disk warns once, not every save.
     save_failing: bool,
+    /// When the hooks were last put back in because they missed input.
+    hooks_reinstalled_ms: u64,
 }
+
+/// How much newer than the hooks' last input the system's may be before the hooks
+/// count as gone. Both see the same events, a few milliseconds apart.
+const MISSED_INPUT_SLACK_MS: u64 = 2000;
 
 impl App {
     pub fn settings(&self) -> &Settings {
@@ -67,12 +73,37 @@ impl App {
 
     /// The sample timer fired: save if it is time, and ask for a sample.
     pub fn tick(&mut self) {
+        let now = tick_ms();
+        self.check_hooks(now);
         let unsaved = self.store.has_unsaved(&self.db);
-        if self.schedule.is_due(tick_ms(), unsaved, &self.db.settings) {
+        if self.schedule.is_due(now, unsaved, &self.db.settings) {
             self.save();
             self.hooks.reinstall();
         }
+        // Normally taken when the sampler's message arrives; this catches one whose
+        // message got lost, which would otherwise stop sampling for good.
+        self.take_observations();
         self.sampler.request(&self.db.settings);
+    }
+
+    /// Windows removes a low-level hook whose callback is too slow, for example on a
+    /// heavily loaded machine, without telling the app that set it. The user would then
+    /// look idle from then on, nothing would be tracked, so nothing saved, and saving is
+    /// what puts the hooks back in. So when Windows saw input more recently than the
+    /// hooks did, that input counts, and the hooks go back in (at most once a minute).
+    /// The C++ app has the same gap and no such check.
+    fn check_hooks(&mut self, now: u64) {
+        let Some(system) = activity::system_last_input_ms(now) else {
+            return;
+        };
+        if system <= ACTIVITY.last_input_ms() + MISSED_INPUT_SLACK_MS {
+            return;
+        }
+        ACTIVITY.input(system);
+        if now.saturating_sub(self.hooks_reinstalled_ms) >= 60_000 {
+            self.hooks_reinstalled_ms = now;
+            self.hooks.reinstall();
+        }
     }
 
     /// The sampler answered.
@@ -138,37 +169,44 @@ impl App {
         };
     }
 
+    /// Saves whatever changed (an autosave, or at logoff). If that fails, warns once,
+    /// keeps what it has, and tries again at the next autosave.
+    pub fn save(&mut self) {
+        match self.try_save() {
+            Ok(()) => self.save_failing = false,
+            Err(e) => {
+                if !self.save_failing {
+                    self.warn(format!(
+                        "ProcrastiTracker can't save its database in {}: {e}\n\n\
+                         It keeps what it tracked and tries again at the next autosave.",
+                        self.data_dir.display()
+                    ));
+                }
+                self.save_failing = true;
+            }
+        }
+    }
+
     /// Saves whatever changed. Before the first save of each day, copies the database
     /// as last saved to that day's backup. The C++ app makes that copy on the first save
     /// of every run, so a restart costs it a copy of the whole database; here a backup
     /// already made that day is kept.
-    pub fn save(&mut self) {
-        if self.store.has_unsaved(&self.db) {
-            let today = local_now().date;
-            if self.backed_up != Some(today) {
-                // A failed backup isn't worth bothering the user about; the C++ app
-                // doesn't either. Try again tomorrow.
-                self.backed_up = Some(today);
-                let path = backup::daily_backup_path(&self.data_dir, today);
-                if !path.try_exists().unwrap_or(false) {
-                    let _ = backup::write_daily_backup(&self.store, &self.data_dir, today);
-                }
-            }
-            match self.store.save(&mut self.db) {
-                Ok(_) => self.save_failing = false,
-                Err(e) => {
-                    if !self.save_failing {
-                        self.warn(format!(
-                            "ProcrastiTracker can't save its database in {}: {e}\n\n\
-                             It keeps what it tracked and tries again at the next autosave.",
-                            self.data_dir.display()
-                        ));
-                    }
-                    self.save_failing = true;
-                }
+    fn try_save(&mut self) -> Result<(), pt_store::Error> {
+        self.schedule.saved(tick_ms());
+        if !self.store.has_unsaved(&self.db) {
+            return Ok(());
+        }
+        let today = local_now().date;
+        if self.backed_up != Some(today) {
+            // A failed backup isn't worth bothering the user about; the C++ app doesn't
+            // either. Try again tomorrow.
+            self.backed_up = Some(today);
+            let path = backup::daily_backup_path(&self.data_dir, today);
+            if !path.try_exists().unwrap_or(false) {
+                let _ = backup::write_daily_backup(&self.store, &self.data_dir, today);
             }
         }
-        self.schedule.saved(tick_ms());
+        self.store.save(&mut self.db).map(drop)
     }
 
     fn warn(&mut self, text: String) {
@@ -177,13 +215,26 @@ impl App {
         let _ = unsafe { PostMessageW(Some(self.window), WM_WARN, WPARAM(0), LPARAM(0)) };
     }
 
-    fn shutdown(mut self) {
+    /// Saves for the last time, and says so if that fails: the window is gone by now, so
+    /// warnings can't wait for a message, and what wasn't saved is lost.
+    fn shutdown(mut self) -> ExitCode {
         // SAFETY: our own timer.
         let _ = unsafe { KillTimer(Some(self.window), TIMER_SAMPLE) };
         self.hooks.stop();
-        self.save();
+        let saved = self.try_save();
         window::remove_tray_icon(self.window);
+        for text in std::mem::take(&mut self.warnings) {
+            message(None, &text, MB_ICONWARNING | MB_OK);
+        }
         // Dropping the sampler ends its thread once it finishes what it is doing.
+        match saved {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fail(&format!(
+                "ProcrastiTracker couldn't save its database in {} before exiting: {e}\n\n\
+                 What it tracked since the last save is lost.",
+                self.data_dir.display()
+            )),
+        }
     }
 }
 
@@ -255,10 +306,9 @@ pub fn run() -> ExitCode {
     };
 
     // The benchmark harness expects the database loaded before the message loop runs.
-    let Some(Opened { store, mut db, .. }) = open_database(&config.data_dir) else {
+    let Some(Opened { store, db, .. }) = open_database(&config.data_dir) else {
         return abandon(None);
     };
-    db.settings.clamp_to_ranges();
     ACTIVITY.start(window, db.settings.idle_seconds);
     let hooks = match HookThread::start() {
         Ok(hooks) => hooks,
@@ -280,16 +330,17 @@ pub fn run() -> ExitCode {
         backed_up: None,
         warnings: Vec::new(),
         save_failing: false,
+        hooks_reinstalled_ms: 0,
     };
     app.start_sample_timer();
     APP.with(|cell| *cell.borrow_mut() = Some(app));
 
     window::run_loop();
 
-    if let Some(app) = APP.with(|cell| cell.borrow_mut().take()) {
-        app.shutdown();
+    match APP.with(|cell| cell.borrow_mut().take()) {
+        Some(app) => app.shutdown(),
+        None => ExitCode::SUCCESS,
     }
-    ExitCode::SUCCESS
 }
 
 fn fail(text: &str) -> ExitCode {
@@ -332,6 +383,10 @@ fn open_database(dir: &Path) -> Option<Opened> {
         let advice = match error {
             pt_store::Error::Legacy(_) => {
                 "\n\nMove db.PT out of that folder to start with an empty database."
+            }
+            pt_store::Error::OrphanedLog(_) => {
+                "\n\nIt may hold your latest changes. Move it out of that folder to start \
+                 again from db.PT, or with an empty database."
             }
             _ => "",
         };

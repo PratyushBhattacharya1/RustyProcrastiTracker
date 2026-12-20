@@ -627,3 +627,93 @@ fn a_daily_backup_restores_a_damaged_database() {
     assert_eq!(again, dir.path("db_DAMAGED_2.sqlite"));
     assert!(damaged.exists());
 }
+
+/// A database with one leaf, `app`, that has one day of 600 seconds, and its backup.
+fn database_with_backup(dir: &TempDir) -> PathBuf {
+    let mut opened = open_or_import(&dir.0).unwrap();
+    let id = opened.db.tree.insert_path(&["app"]);
+    opened.db.tree.add_day(id, sample("2026-12-19", 600));
+    opened.store.save(&mut opened.db).unwrap();
+    pt_store::backup::write_daily_backup(&opened.store, &dir.0, date("2026-12-19")).unwrap()
+}
+
+#[test]
+fn a_log_without_its_database_is_kept_and_moved_aside_by_a_restore() {
+    use pt_store::backup::restore_backup;
+
+    let dir = TempDir::new("orphaned-log");
+    let backup = database_with_backup(&dir);
+    std::fs::remove_file(dir.path(DB_FILE)).unwrap();
+    let log = dir.path(&format!("{DB_FILE}-wal"));
+    std::fs::write(&log, b"changes not yet in the database").unwrap();
+
+    // Nothing is created next to it, and nothing imported.
+    let error = open_or_import(&dir.0).err().unwrap();
+    assert!(
+        matches!(&error, Error::OrphanedLog(p) if *p == log),
+        "{error}"
+    );
+    assert!(error.is_damage());
+    assert!(!dir.path(DB_FILE).exists());
+
+    let moved_to = restore_backup(&dir.0, &backup).unwrap().unwrap();
+    assert_eq!(moved_to, dir.path("db_DAMAGED.sqlite"));
+    assert_eq!(
+        std::fs::read(dir.path("db_DAMAGED.sqlite-wal")).unwrap(),
+        b"changes not yet in the database"
+    );
+    assert!(!log.exists());
+    let opened = open_or_import(&dir.0).unwrap();
+    let id = opened.db.tree.find_path(&["app"]).unwrap();
+    assert_eq!(opened.db.tree.node(id).days(), [sample("2026-12-19", 600)]);
+}
+
+/// A restore that can't move the write-ahead log away puts the database back.
+#[cfg(windows)]
+#[test]
+fn a_restore_that_fails_halfway_leaves_the_folder_as_it_was() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = TempDir::new("restore-fails");
+    let backup = database_with_backup(&dir);
+    std::fs::write(dir.path(DB_FILE), b"damaged").unwrap();
+    let log = dir.path(&format!("{DB_FILE}-wal"));
+    std::fs::write(&log, b"log").unwrap();
+    // Held open without delete sharing, as an antivirus scanner might, so it can't be
+    // renamed.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&log)
+        .unwrap();
+
+    assert!(pt_store::backup::restore_backup(&dir.0, &backup).is_err());
+    assert_eq!(std::fs::read(dir.path(DB_FILE)).unwrap(), b"damaged");
+    assert!(!dir.path("db_DAMAGED.sqlite").exists());
+    assert!(!dir.path(&format!("{DB_FILE}.restoring")).exists());
+    drop(held);
+    assert_eq!(std::fs::read(&log).unwrap(), b"log");
+}
+
+#[test]
+fn settings_are_clamped_before_load_time_culling() {
+    let dir = TempDir::new("clamp-before-cull");
+    let mut opened = open_or_import(&dir.0).unwrap();
+    let id = opened.db.tree.insert_path(&["app"]);
+    opened.db.tree.add_day(id, sample("2026-12-19", 4000));
+    // As a damaged file might have it: far above the 3600 seconds the setting allows.
+    opened.db.settings.cull_seconds = 4_000_000_000;
+    opened.store.save(&mut opened.db).unwrap();
+    drop(opened);
+
+    let opened = open_or_import(&dir.0).unwrap();
+    assert_eq!(opened.db.settings.cull_seconds, 3600);
+    let id = opened.db.tree.find_path(&["app"]).unwrap();
+    assert_eq!(opened.db.tree.node(id).days(), [sample("2026-12-19", 4000)]);
+    drop(opened);
+    // And the clamped value was saved.
+    assert_eq!(
+        open_or_import(&dir.0).unwrap().db.settings.cull_seconds,
+        3600
+    );
+}

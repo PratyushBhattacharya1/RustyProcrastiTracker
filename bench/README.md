@@ -107,6 +107,7 @@ target\release\pt-db.exe bench bench\data\1y.PT bench\data\3y.PT bench\data\10x.
 | Import: convert, write | Turns that into the Rust tree, then writes a new SQLite file. |
 | Startup: open and load | What the Rust app does on every startup instead of reading `db.PT`. Big files read their day records on up to four threads. |
 | Startup: cull and save | The load-time culling, and saving what it changed. |
+| Daily backup | Copies the database to that day's backup file (`VACUUM INTO`), as the app does before its first save of each day. |
 | Autosave | 120 samples (10 minutes at the default settings) over a handful of windows, one of them new, then a save. The C++ app rewrites its whole file every time; the Rust app writes only the changed rows. |
 | Export to .PT | Writing a file the C++ app can load. |
 

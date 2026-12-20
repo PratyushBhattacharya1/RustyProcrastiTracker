@@ -63,33 +63,56 @@ pub fn latest_backup(dir: &Path) -> io::Result<Option<(Date, PathBuf)>> {
 
 /// Puts a copy of `backup` in place of the database in `dir`. The database that was
 /// there, with its write-ahead log, is renamed to `db_DAMAGED.sqlite` (or
-/// `db_DAMAGED_2.sqlite` and so on, if that exists), never deleted. Returns that name,
-/// or `None` if there was no database.
+/// `db_DAMAGED_2.sqlite` and so on, if that exists), never deleted. So is a write-ahead
+/// log left without its database, which SQLite would otherwise replay into the copy.
+/// Returns that name, or `None` if there was nothing to move.
+///
+/// If a step fails, the files moved so far are moved back, so the folder is left as it
+/// was and the next start finds the same database again.
 pub fn restore_backup(dir: &Path, backup: &Path) -> Result<Option<PathBuf>, Error> {
     let db = dir.join(DB_FILE);
     let tmp = dir.join(format!("{DB_FILE}.restoring"));
     remove_if_present(&tmp)?;
     fs::copy(backup, &tmp)?;
-    let moved_to = if db.try_exists()? {
-        let target = (1..)
-            .map(|n| match n {
-                1 => dir.join("db_DAMAGED.sqlite"),
-                n => dir.join(format!("db_DAMAGED_{n}.sqlite")),
-            })
-            .find(|p| !sidecars(p).iter().any(|s| s.exists()))
-            .expect("some name is free");
-        for (from, to) in sidecars(&db).into_iter().zip(sidecars(&target)) {
-            match fs::rename(&from, &to) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                other => other?,
-            }
+    let mut moved = Vec::new();
+    let result = move_aside(dir, &db, &mut moved).and_then(|target| {
+        fs::rename(&tmp, &db)?;
+        Ok(target)
+    });
+    if result.is_err() {
+        for (from, to) in moved.iter().rev() {
+            let _ = fs::rename(to, from);
         }
-        Some(target)
-    } else {
-        None
-    };
-    fs::rename(&tmp, &db)?;
-    Ok(moved_to)
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Renames the database `db` and SQLite's files beside it, whichever are there, to the
+/// first free `db_DAMAGED` name, noting each rename in `moved`.
+fn move_aside(
+    dir: &Path,
+    db: &Path,
+    moved: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<Option<PathBuf>, Error> {
+    if !sidecars(db).iter().any(|p| p.exists()) {
+        return Ok(None);
+    }
+    let target = (1..)
+        .map(|n| match n {
+            1 => dir.join("db_DAMAGED.sqlite"),
+            n => dir.join(format!("db_DAMAGED_{n}.sqlite")),
+        })
+        .find(|p| !sidecars(p).iter().any(|s| s.exists()))
+        .expect("some name is free");
+    for (from, to) in sidecars(db).into_iter().zip(sidecars(&target)) {
+        match fs::rename(&from, &to) {
+            Ok(()) => moved.push((from, to)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(Some(target))
 }
 
 /// The database file and SQLite's files beside it.
