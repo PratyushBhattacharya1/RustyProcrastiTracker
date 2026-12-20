@@ -580,3 +580,50 @@ fn a_missing_root_row_gets_a_new_root_instead_of_an_empty_tree() {
     assert_eq!(loaded.tree.node_count(), db.tree.node_count());
     assert_eq!(loaded.tree.shape().days, db.tree.shape().days - root_days);
 }
+
+#[test]
+fn a_daily_backup_restores_a_damaged_database() {
+    use pt_store::backup::{daily_backup_path, latest_backup, restore_backup, write_daily_backup};
+
+    let dir = TempDir::new("backup");
+    // Longer than the cull setting, so loading keeps them.
+    let mut opened = open_or_import(&dir.0).unwrap();
+    let id = opened.db.tree.insert_path(&["app"]);
+    opened.db.tree.add_day(id, sample("2026-12-19", 600));
+    opened.store.save(&mut opened.db).unwrap();
+    assert!(!opened.store.has_unsaved(&opened.db));
+
+    let today = date("2026-12-19");
+    write_daily_backup(&opened.store, &dir.0, date("2026-12-01")).unwrap();
+    write_daily_backup(&opened.store, &dir.0, today).unwrap();
+    // A second backup the same day replaces the first.
+    let newest = write_daily_backup(&opened.store, &dir.0, today).unwrap();
+    assert_eq!(newest, daily_backup_path(&dir.0, today));
+    assert_eq!(
+        latest_backup(&dir.0).unwrap(),
+        Some((today, newest.clone()))
+    );
+
+    // Saved after the backup, so the restore loses it.
+    opened.db.tree.add_day(id, sample("2026-12-20", 900));
+    assert!(opened.store.has_unsaved(&opened.db));
+    opened.store.save(&mut opened.db).unwrap();
+    drop(opened);
+
+    std::fs::write(dir.path(DB_FILE), b"not a database at all").unwrap();
+    let error = open_or_import(&dir.0).err().unwrap();
+    assert!(error.is_damage(), "{error}");
+
+    let damaged = restore_backup(&dir.0, &newest).unwrap().unwrap();
+    assert_eq!(damaged, dir.path("db_DAMAGED.sqlite"));
+    assert_eq!(std::fs::read(&damaged).unwrap(), b"not a database at all");
+    let opened = open_or_import(&dir.0).unwrap();
+    let id = opened.db.tree.find_path(&["app"]).unwrap();
+    assert_eq!(opened.db.tree.node(id).days(), [sample("2026-12-19", 600)]);
+    drop(opened);
+
+    // Restoring again keeps the first damaged file too.
+    let again = restore_backup(&dir.0, &newest).unwrap().unwrap();
+    assert_eq!(again, dir.path("db_DAMAGED_2.sqlite"));
+    assert!(damaged.exists());
+}

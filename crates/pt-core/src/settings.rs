@@ -178,7 +178,48 @@ pub const SETTING_NAMES: [&str; 13] = [
     "fold_level",
 ];
 
+/// The smallest and largest value of each setting in [`SETTING_NAMES`], as the C++ app's
+/// settings dialog (`prefs[]` in `src/procrastitracker.cpp`), minimum-time box and fold
+/// slider accept them. Flags are 0 or 1.
+pub const SETTING_RANGES: [(u32, u32); SETTING_NAMES.len()] = [
+    (1, 60),
+    (5, 3600),
+    (5, 60),
+    (1, 60),
+    (0, 3600),
+    (0, 9999),
+    (1, 60),
+    (0, 1),
+    (0, 1),
+    (0, 9999),
+    (0, 23),
+    (0, 60 * 24),
+    (1, 5),
+];
+
 impl Settings {
+    /// The range of the setting called `name`, if there is one by that name.
+    pub fn range(name: &str) -> Option<(u32, u32)> {
+        let i = SETTING_NAMES.iter().position(|&n| n == name)?;
+        Some(SETTING_RANGES[i])
+    }
+
+    /// Brings every numeric setting into its range ([`SETTING_RANGES`]), returning
+    /// whether anything changed. Files only hold values outside it if they are damaged
+    /// or were edited by hand, but the tracker can't work with some of them: a sample
+    /// interval of 0, for one, would make it sample continuously.
+    pub fn clamp_to_ranges(&mut self) -> bool {
+        let mut changed = false;
+        for ((name, value), (lo, hi)) in self.values().into_iter().zip(SETTING_RANGES) {
+            let clamped = value.clamp(lo, hi);
+            if clamped != value {
+                self.set_value(name, clamped);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Every setting except the tags, by name, with flags as 0 or 1.
     pub fn values(&self) -> [(&'static str, u32); SETTING_NAMES.len()] {
         let v = [
@@ -275,5 +316,29 @@ mod tests {
             (s.sample_seconds, s.cull_seconds, s.fold_level),
             (5, 300, 1)
         );
+    }
+
+    #[test]
+    fn defaults_are_in_range_and_bad_values_are_clamped() {
+        let mut s = Settings::default();
+        assert!(!s.clamp_to_ranges());
+        assert_eq!(s, Settings::default());
+
+        s.sample_seconds = 0;
+        s.idle_seconds = 1_000_000;
+        s.day_start_hour = 24;
+        s.fold_level = 0;
+        assert!(s.clamp_to_ranges());
+        assert_eq!(
+            (
+                s.sample_seconds,
+                s.idle_seconds,
+                s.day_start_hour,
+                s.fold_level
+            ),
+            (1, 3600, 23, 1)
+        );
+        assert_eq!(Settings::range("away_dialog_minutes"), Some((0, 9999)));
+        assert_eq!(Settings::range("no_such_setting"), None);
     }
 }

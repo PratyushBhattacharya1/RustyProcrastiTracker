@@ -8,6 +8,18 @@ ProcrastiTracker at commit `6400c8f`, the feature-parity target for milestone 1.
 .\bench\run-benchmarks.ps1 -Exe path\to\app.exe -Label rust-m1    # any other build
 ```
 
+The Rust app keeps its database in `db.sqlite`, imports `db.PT` only the first time,
+and has no statistics window yet, so it runs with these options:
+
+```powershell
+cargo build --release -p pt-win
+.\bench\run-benchmarks.ps1 -Exe target\release\procrastitracker.exe -Label rust-tracker `
+    -ExtraArgs --data-file, db.sqlite, --reuse-data, --no-stats-window
+```
+
+`--reuse-data` keeps one data folder per database across runs, so the warm-up run does
+the import and the measured runs start the way the app starts every day after that.
+
 Reports land in [`results/`](results/) as `<date>-<label>.json` (every run's numbers)
 and `.md` (a summary table).
 
@@ -81,8 +93,8 @@ target\release\pt-gen.exe compare expected.PT actual.PT --ignore-days-from today
 
 ## The data layer
 
-Until the Rust app runs, `pt-db bench` (in `crates/pt-store`) times its storage on its
-own, in-process, step by step, next to the same work as the C++ app does it:
+`pt-db bench` (in `crates/pt-store`) times the Rust storage on its own, in-process,
+step by step, next to the same work as the C++ app does it:
 
 ```powershell
 cargo build --release -p pt-store
@@ -104,9 +116,9 @@ databases.
 
 ## Caveats
 
-- The C++ baseline is a 32-bit build, as upstream ships it. The Rust port will be
-  64-bit, so its pointers, and therefore its in-memory tree, are bigger before any
-  other difference.
+- The C++ baseline is a 32-bit build, as upstream ships it. The Rust port is 64-bit,
+  so its pointers, and therefore its in-memory tree, are bigger before any other
+  difference.
 - Windows counts process CPU time in scheduler ticks (about 15.6 ms), so the idle CPU
   numbers have that granularity.
 - Using the computer during a run adds input-hook and sampling work to the idle
