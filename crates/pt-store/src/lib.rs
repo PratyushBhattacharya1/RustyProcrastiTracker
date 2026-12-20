@@ -176,7 +176,7 @@ impl Store {
     ///
     /// Clears the tree's changes: everything in it is saved.
     pub fn create(path: &Path, db: &mut Database) -> Result<Store, Error> {
-        if path.exists() {
+        if path.try_exists()? {
             return Err(Error::Exists(path.to_owned()));
         }
         let tmp = with_suffix(path, ".tmp");
@@ -198,9 +198,30 @@ impl Store {
         }
         // Flushing needs write access on Windows.
         fs::OpenOptions::new().write(true).open(&tmp)?.sync_all()?;
-        // Stale log files from an earlier file of this name would confuse SQLite.
-        remove_with_sidecars(path)?;
-        fs::rename(&tmp, path)?;
+        // Stale log files from an earlier file of this name would confuse SQLite. They
+        // only belong to no one while that file is still missing.
+        if path.try_exists()? {
+            return Err(Error::Exists(path.to_owned()));
+        }
+        remove_suffixed(path, &["-journal", "-wal", "-shm"])?;
+        // Linking fails if the file appeared in the meantime, where renaming would
+        // replace it.
+        match fs::hard_link(&tmp, path) {
+            Ok(()) => {
+                // A leftover link is harmless: the next create removes it first.
+                let _ = fs::remove_file(&tmp);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(Error::Exists(path.to_owned()));
+            }
+            // Some filesystems (FAT, some network shares) have no hard links.
+            Err(_) => {
+                if path.try_exists()? {
+                    return Err(Error::Exists(path.to_owned()));
+                }
+                fs::rename(&tmp, path)?;
+            }
+        }
         db.tree.clear_changes();
         let mut store = Store::open(path)?;
         store.saved_settings = Some(db.settings.clone());
@@ -301,16 +322,27 @@ fn load_all(conn: &Connection) -> Result<(Database, LoadReport, bool), Error> {
             },
         )
         .optional()?;
-    let Some((root_id, root_name, root_tag, root_hidden)) = root else {
-        // A file with no nodes yet holds an empty tree.
-        let db = Database {
-            settings,
-            tree: Tree::new(),
-        };
-        return Ok((db, report, complete));
+    let (mut builder, root_id) = match root {
+        Some((root_id, root_name, root_tag, root_hidden)) => {
+            let mut builder = TreeBuilder::new(key(root_id)?, &root_name, false);
+            builder.root_flags(tag(root_tag), root_hidden != 0);
+            (builder, Some(root_id))
+        }
+        None => {
+            let any_nodes: bool =
+                conn.query_row("SELECT EXISTS (SELECT 1 FROM nodes)", [], |r| r.get(0))?;
+            if !any_nodes {
+                // A file with no nodes yet holds an empty tree.
+                let db = Database {
+                    settings,
+                    tree: Tree::new(),
+                };
+                return Ok((db, report, complete));
+            }
+            // The root row is gone but its nodes aren't: they get a new root.
+            (TreeBuilder::without_root(), None)
+        }
     };
-    let mut builder = TreeBuilder::new(key(root_id)?, &root_name, false);
-    builder.root_flags(tag(root_tag), root_hidden != 0);
 
     // Day records are most of the work, so helper connections read them, a range of
     // node keys each, while this one reads the nodes. An in-memory database has no
@@ -354,18 +386,22 @@ fn load_all(conn: &Connection) -> Result<(Database, LoadReport, bool), Error> {
     Ok((Database { settings, tree }, report, complete))
 }
 
-fn read_nodes(conn: &Connection, root_id: i64, builder: &mut TreeBuilder) -> Result<(), Error> {
+fn read_nodes(
+    conn: &Connection,
+    root_id: Option<i64>,
+    builder: &mut TreeBuilder,
+) -> Result<(), Error> {
     let mut stmt = conn.prepare("SELECT id, parent, name, tag, hidden FROM nodes")?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         let id: i64 = r.get(0)?;
-        if id == root_id {
+        if Some(id) == root_id {
             continue;
         }
         // A parent id out of range can't be any node's, so the node is an orphan.
         let parent = r
             .get::<_, Option<i64>>(1)?
-            .map(|p| u32::try_from(p).unwrap_or(u32::MAX));
+            .and_then(|p| u32::try_from(p).ok());
         let name = r.get_ref(2)?.as_str()?;
         builder.node(
             key(id)?,
@@ -643,7 +679,12 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// Deletes a database file and the journal and log files SQLite keeps beside it.
 fn remove_with_sidecars(path: &Path) -> std::io::Result<()> {
-    for suffix in ["", "-journal", "-wal", "-shm"] {
+    remove_suffixed(path, &["", "-journal", "-wal", "-shm"])
+}
+
+/// Deletes whichever of the files named `path` plus one of the suffixes exist.
+fn remove_suffixed(path: &Path, suffixes: &[&str]) -> std::io::Result<()> {
+    for suffix in suffixes {
         match fs::remove_file(with_suffix(path, suffix)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
             _ => {}

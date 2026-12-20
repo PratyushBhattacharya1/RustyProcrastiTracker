@@ -418,6 +418,7 @@ fn builder_repairs_orphans_loops_duplicates() {
         report,
         BuildReport {
             duplicate_keys: 1,
+            rekeyed: 0,
             orphans: 3,
             merged_siblings: 2,
             merged_days: 1,
@@ -438,6 +439,30 @@ fn builder_repairs_orphans_loops_duplicates() {
     let changes = tree.changes();
     assert_eq!(changes.removed_nodes().collect::<Vec<_>>(), [7, 9]);
     assert!(changes.nodes().count() >= 4);
+}
+
+#[test]
+fn builder_gives_keys_too_big_to_keep_new_ones() {
+    let mut b = TreeBuilder::new(1, "", false);
+    b.node(u32::MAX, Some(1), "top", 0, false);
+    b.node(u32::MAX - 1, Some(u32::MAX), "child", 0, false);
+    b.node(5, Some(1), "small", 0, false);
+    b.day(u32::MAX, day("2026-12-19", 0, 10));
+    let (mut tree, report) = b.build();
+    assert_eq!(report.rekeyed, 2);
+    assert!(
+        tree.changes().everything(),
+        "storage has to rewrite the moved rows"
+    );
+    let top = tree.find_path(&["top"]).unwrap();
+    assert_eq!(tree.node(top).days().len(), 1);
+    assert!(tree.find_path(&["top", "child"]).is_some());
+    let mut keys: Vec<u32> = tree.ids().map(|id| tree.node(id).key()).collect();
+    keys.sort();
+    assert_eq!(keys, [1, 5, 6, 7]);
+    // New nodes still get keys.
+    let n = tree.insert_path(&["new"]);
+    assert_eq!(tree.node(n).key(), 8);
 }
 
 #[test]

@@ -20,7 +20,7 @@ mod settings;
 pub mod split;
 mod tree;
 
-pub use build::{BuildReport, TreeBuilder};
+pub use build::{BuildReport, MAX_KEY, TreeBuilder};
 pub use date::Date;
 pub use day::Day;
 pub use settings::{MAX_TAGS, Rgb, SETTING_NAMES, Settings, Tag};

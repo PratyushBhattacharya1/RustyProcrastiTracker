@@ -6,12 +6,19 @@ use std::mem;
 use crate::Day;
 use crate::tree::{Changes, Node, NodeId, ROOT, Tree};
 
+/// The highest node key a [`TreeBuilder`] keeps. Bigger ones, which only damaged files
+/// hold, get new keys, so there is always room for new nodes after a load.
+pub const MAX_KEY: u32 = i32::MAX as u32;
+
 /// What [`TreeBuilder::build`] had to repair. Storage written by this crate never needs
 /// repairs; damaged files or old `.PT` databases can.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BuildReport {
     /// Nodes given a key another node already had. They were left out.
     pub duplicate_keys: usize,
+    /// Nodes with a key above [`MAX_KEY`], and a root that was missing, given new keys.
+    /// The whole tree then counts as changed, so storage rewrites it.
+    pub rekeyed: usize,
     /// Nodes whose parent didn't exist, or that formed a loop with their ancestors.
     /// They now hang off the root.
     pub orphans: usize,
@@ -39,7 +46,10 @@ pub struct TreeBuilder {
     parents: Vec<Option<u32>>,
     keys: HashMap<u32, NodeId>,
     last_day_key: Option<(u32, NodeId)>,
+    /// The highest key kept so far (0 if none).
     max_key: u32,
+    /// Nodes that get new keys once all keys are known.
+    rekey: Vec<NodeId>,
     report: BuildReport,
 }
 
@@ -49,6 +59,22 @@ impl TreeBuilder {
     /// With `new_tree`, the finished tree counts everything as changed, as for an
     /// import. Otherwise it counts as already saved, except for its repairs.
     pub fn new(root_key: u32, root_name: &str, new_tree: bool) -> TreeBuilder {
+        let mut builder = TreeBuilder::start(root_key, root_name, new_tree);
+        builder.keys.insert(root_key, ROOT);
+        builder.keep_key(ROOT, root_key);
+        builder
+    }
+
+    /// Starts a tree for stored rows whose root is missing: the root gets an empty name
+    /// and a new key, the nodes that pointed at the old one end up below it as orphans,
+    /// and the finished tree counts everything as changed.
+    pub fn without_root() -> TreeBuilder {
+        let mut builder = TreeBuilder::start(0, "", false);
+        builder.rekey.push(ROOT);
+        builder
+    }
+
+    fn start(root_key: u32, root_name: &str, new_tree: bool) -> TreeBuilder {
         let changes = if new_tree {
             let mut c = Changes::default();
             c.set_everything();
@@ -64,10 +90,20 @@ impl TreeBuilder {
                 changes,
             },
             parents: vec![None],
-            keys: HashMap::from([(root_key, ROOT)]),
+            keys: HashMap::new(),
             last_day_key: None,
-            max_key: root_key,
+            max_key: 0,
+            rekey: Vec::new(),
             report: BuildReport::default(),
+        }
+    }
+
+    /// Notes a node's key, or that it is too big to keep.
+    fn keep_key(&mut self, id: NodeId, key: u32) {
+        if key > MAX_KEY {
+            self.rekey.push(id);
+        } else {
+            self.max_key = self.max_key.max(key);
         }
     }
 
@@ -79,7 +115,8 @@ impl TreeBuilder {
     }
 
     /// Adds a node. A `parent` of `None`, or one that never shows up, makes it an
-    /// orphan, which ends up below the root.
+    /// orphan, which ends up below the root. A key above [`MAX_KEY`] still links the
+    /// node to its children and day records, but the node gets a new one.
     pub fn node(&mut self, key: u32, parent: Option<u32>, name: &str, tag: u8, hidden: bool) {
         if self.keys.contains_key(&key) {
             self.report.duplicate_keys += 1;
@@ -92,7 +129,7 @@ impl TreeBuilder {
         self.tree.nodes.push(Some(node));
         self.parents.push(parent);
         self.keys.insert(key, id);
-        self.max_key = self.max_key.max(key);
+        self.keep_key(id, key);
     }
 
     /// Adds a day record to the node with this key, which must have been added before.
@@ -138,13 +175,25 @@ impl TreeBuilder {
             parents,
             keys,
             max_key,
+            rekey,
             mut report,
             ..
         } = self;
-        tree.next_key = max_key.checked_add(1).expect("node keys below 2^32 - 1");
+        // max_key is at most MAX_KEY, so this leaves about 2^31 keys for new nodes.
+        tree.next_key = max_key + 1;
+        for &id in &rekey {
+            slot(&mut tree, id).key = tree.next_key;
+            tree.next_key += 1;
+        }
         link(&mut tree, &parents, &keys, &mut report);
         reattach_unreachable(&mut tree, &mut report);
         normalize(&mut tree, &mut report);
+        if !rekey.is_empty() {
+            // Moving rows to new keys touches their days and children too; writing the
+            // whole tree again is simpler and only happens for damaged files.
+            report.rekeyed = rekey.len();
+            tree.changes.set_everything();
+        }
         tree.live = tree.nodes.iter().filter(|n| n.is_some()).count();
         (tree, report)
     }

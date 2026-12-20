@@ -529,9 +529,9 @@ fn large_key_ranges_load_in_parallel_and_completely() {
             expected_days += 1;
         }
     }
-    // The very top of the key space, with a day on the root too.
-    b.node(u32::MAX - 1, Some(1), "last", 0, false);
-    b.day(u32::MAX - 1, sample("2026-12-01", 5));
+    // The highest key a load keeps, with a day on the root too.
+    b.node(pt_core::MAX_KEY, Some(1), "last", 0, false);
+    b.day(pt_core::MAX_KEY, sample("2026-12-01", 5));
     b.day(1, sample("2026-12-01", 7));
     expected_days += 2;
     let (tree, report) = b.build();
@@ -549,5 +549,34 @@ fn large_key_ranges_load_in_parallel_and_completely() {
     assert_eq!(loaded.tree.shape(), db.tree.shape());
     assert_same(&export_legacy(&db).0, &export_legacy(&loaded).0);
     let last = loaded.tree.find_path(&["last"]).unwrap();
-    assert_eq!(loaded.tree.node(last).key(), u32::MAX - 1);
+    assert_eq!(loaded.tree.node(last).key(), pt_core::MAX_KEY);
+}
+
+#[test]
+fn a_missing_root_row_gets_a_new_root_instead_of_an_empty_tree() {
+    let dir = TempDir::new("missing-root");
+    let path = dir.path(DB_FILE);
+    let (mut db, _) = import_legacy(&generated(Preset::Tiny));
+    drop(Store::create(&path, &mut db).unwrap());
+    let root_days = db.tree.node(db.tree.root()).days().len();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM nodes WHERE parent IS NULL")
+        .unwrap();
+    drop(conn);
+
+    // Startup loads, repairs and saves.
+    let opened = open_or_import(&dir.0).unwrap();
+    let Origin::Opened(report) = &opened.origin else {
+        panic!("expected an existing database");
+    };
+    assert_eq!(report.repairs.rekeyed, 1, "{report:?}");
+    assert!(report.repairs.orphans > 0, "{report:?}");
+    assert_eq!(opened.db.tree.node_count(), db.tree.node_count());
+    assert_consistent(&opened.store);
+    drop(opened);
+
+    // Only the old root's own day records are gone with it.
+    let loaded = reload(&path);
+    assert_eq!(loaded.tree.node_count(), db.tree.node_count());
+    assert_eq!(loaded.tree.shape().days, db.tree.shape().days - root_days);
 }
