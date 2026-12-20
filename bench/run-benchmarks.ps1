@@ -8,7 +8,10 @@ so the same trees every time; only the dates follow the calendar), and runs pt-b
 Reports land in bench\results as <date>-<label>.json and .md.
 
 With no -Exe it benchmarks the C++ baseline (building it first if needed) and checks
-that what the C++ app saves still matches the input.
+that what the C++ app saves still matches the input. -ExtraArgs passes more options to
+pt-bench; for the Rust app:
+
+    -ExtraArgs --data-file, db.sqlite, --reuse-data, --no-stats-window
 
 Don't use the computer while it runs: input wakes the app's sampling and hooks, which
 shows up in the idle numbers. The benchmark copy opens its statistics window a few
@@ -23,7 +26,8 @@ param(
     [int]$Warmup = 1,
     [int]$IdleSecs = 30,
     [int]$Seed = 1,
-    [switch]$VerifyPt
+    [switch]$VerifyPt,
+    [string[]]$ExtraArgs = @()
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -52,6 +56,7 @@ try {
     $benchArgs = @('--exe', $Exe, '--label', $Label, '--runs', $Runs, '--warmup', $Warmup,
         '--idle-secs', $IdleSecs) + $dbArgs
     if ($VerifyPt) { $benchArgs += '--verify-pt' }
+    $benchArgs += $ExtraArgs
     & target\release\pt-bench.exe @benchArgs
     if ($LASTEXITCODE) { throw 'pt-bench failed' }
 }

@@ -18,8 +18,13 @@ ProcrastiTracker
 > | [`pt-legacy`](crates/pt-legacy) | Reads and writes the legacy `.PT` database format |
 > | [`pt-gen`](crates/pt-gen) | Generates deterministic synthetic databases |
 > | [`pt-bench`](crates/pt-bench) | Black-box benchmark harness for any build |
+> | [`pt-win`](crates/pt-win) | The Windows app (`procrastitracker.exe`): tray icon, sampling, away time and settings so far |
 >
-> Build and test with `cargo test --workspace` (Rust 1.88 or newer).
+> Build and test with `cargo test --workspace` (Rust 1.88 or newer). The Rust app keeps
+> its database as `db.sqlite` in the same folder as the C++ app's `db.PT`
+> (`%APPDATA%\procrastitrackerdbs`) and imports `db.PT` the first time, leaving it as
+> it is. Both apps use the same window class to find a running copy, so only one of
+> them runs at a time.
 
 This is the source code repository for ProcrastiTracker, a Windows time tracking
 application available at

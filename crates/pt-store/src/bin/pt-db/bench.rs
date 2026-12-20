@@ -11,12 +11,13 @@ use pt_store::{Store, export_legacy, import_legacy};
 /// Samples in one autosave interval at the default settings (10 minutes, every 5 s).
 const SAMPLES_PER_AUTOSAVE: u32 = 120;
 
-const STEPS: [&str; 7] = [
+const STEPS: [&str; 8] = [
     "Read .PT and cull, as the C++ app loads (ms)",
     "Import: convert to the Rust tree (ms)",
     "Import: write the SQLite file (ms)",
     "Startup: open and load SQLite (ms)",
     "Startup: cull and save (ms)",
+    "Daily backup, before the day's first save (ms)",
     "Autosave after 10 minutes of samples (ms)",
     "Export to .PT (ms)",
 ];
@@ -164,14 +165,18 @@ fn one_run(
     saved.map_err(|e| err(&e))?;
     t[4] = ms;
 
+    let (backup, ms) = time(|| pt_store::backup::write_daily_backup(&store, work, Date::MIN));
+    remove(&backup.map_err(|e| err(&e))?);
+    t[5] = ms;
+
     simulate_autosave_interval(&mut db);
     let (saved, ms) = time(|| store.save(&mut db));
     saved.map_err(|e| err(&e))?;
-    t[5] = ms;
+    t[6] = ms;
 
     let (written, ms) = time(|| pt_legacy::write_file(&export_legacy(&db).0, &pt_path));
     written.map_err(|e| err(&e))?;
-    t[6] = ms;
+    t[7] = ms;
 
     let shape = db.tree.shape();
     drop(store);

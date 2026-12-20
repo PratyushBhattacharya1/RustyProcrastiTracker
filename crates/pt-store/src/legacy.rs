@@ -44,13 +44,16 @@ impl ImportReport {
 ///
 /// Names become UTF-8 (see [`ImportReport::repaired_names`]). Siblings that end up
 /// with the same name are merged rather than one silently replacing the other, as
-/// happens when the C++ app loads such a file.
+/// happens when the C++ app loads such a file. Settings out of their ranges are clamped
+/// before culling.
 pub fn import_legacy(legacy: &pt_legacy::Database) -> (Database, ImportReport) {
     let mut report = ImportReport {
         version: legacy.version,
         ..ImportReport::default()
     };
-    let settings = settings_from_legacy(legacy, &mut report);
+    let mut settings = settings_from_legacy(legacy, &mut report);
+    // Unlike the C++ app, keep a damaged culling setting from culling nearly everything.
+    settings.clamp_to_ranges();
 
     let root = &legacy.root;
     let mut builder = TreeBuilder::new(1, &decode(&root.name, &mut report.repaired_names), true);

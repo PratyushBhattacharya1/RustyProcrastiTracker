@@ -1,6 +1,6 @@
 //! How a sample string becomes a path of node names.
 //!
-//! This mirrors `addtodatabase()` in the C++ `src/timercallback.h`. The tracker uses it
+//! This mirrors `addtodatabase()` in the C++ `src/nodedb.h`. The tracker uses it
 //! for every sample, and the generator uses it so its trees take the same shape real
 //! ones do.
 

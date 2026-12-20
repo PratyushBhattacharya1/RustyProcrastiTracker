@@ -8,11 +8,13 @@
 //!
 //! [`open_or_import`] is how the app starts: it opens `db.sqlite`, or creates it from
 //! the C++ app's `db.PT` in the same folder the first time (leaving `db.PT` alone), or
-//! starts empty.
+//! starts empty. [`backup`] keeps a copy of the database for each day the app runs, and
+//! restores one.
 //!
 //! The schema is in [`schema`]. Besides the tables the app reads, it has two views for
 //! querying by hand: `node_paths` and `day_records`.
 
+pub mod backup;
 pub mod legacy;
 pub mod schema;
 
@@ -51,6 +53,10 @@ pub enum Error {
     Exists(PathBuf),
     /// A row holds something no version of this crate writes.
     Corrupt(String),
+    /// SQLite's write-ahead log for the database is there, but the database isn't. It
+    /// may hold the latest changes, and a new database next to it would make SQLite
+    /// delete or replay it, so nothing is created until it is moved away.
+    OrphanedLog(PathBuf),
 }
 
 impl fmt::Display for Error {
@@ -68,6 +74,26 @@ impl fmt::Display for Error {
             ),
             Error::Exists(p) => write!(f, "{} already exists", p.display()),
             Error::Corrupt(what) => write!(f, "the database is damaged: {what}"),
+            Error::OrphanedLog(p) => write!(
+                f,
+                "{} is there without the database it belongs to",
+                p.display()
+            ),
+        }
+    }
+}
+
+impl Error {
+    /// Whether the file is damaged, or isn't a database at all, so that restoring a
+    /// backup is the way out. A full disk or a file another program has locked is not.
+    pub fn is_damage(&self) -> bool {
+        match self {
+            Error::Corrupt(_) | Error::NotOurs | Error::OrphanedLog(_) => true,
+            Error::Sqlite(e) => matches!(
+                e.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+            ),
+            _ => false,
         }
     }
 }
@@ -249,7 +275,7 @@ impl Store {
         let changes = db.tree.changes();
         let settings_changed = self.saved_settings.as_ref() != Some(&db.settings);
         let mut stats = SaveStats::default();
-        if changes.is_empty() && !settings_changed {
+        if !self.has_unsaved(db) {
             return Ok(stats);
         }
         let tx = self.conn.transaction()?;
@@ -266,6 +292,12 @@ impl Store {
         db.tree.clear_changes();
         self.saved_settings = Some(db.settings.clone());
         Ok(stats)
+    }
+
+    /// Whether `db` holds anything [`Store::save`] would write: changes to the tree, or
+    /// settings that differ from the saved ones.
+    pub fn has_unsaved(&self, db: &Database) -> bool {
+        !db.tree.changes().is_empty() || self.saved_settings.as_ref() != Some(&db.settings)
     }
 
     /// Writes a consistent copy of the database to `path`, which must not exist yet.
@@ -721,12 +753,17 @@ pub struct Opened {
 ///   with the same culling. `db.PT` itself is never changed.
 /// * Otherwise creates an empty `db.sqlite`.
 ///
-/// A `db.PT` that can't be read is an error, not a reason to start empty.
+/// Settings out of their ranges are clamped before culling (the C++ app takes them as
+/// they are, so a damaged culling setting there can cull nearly everything).
+///
+/// A `db.PT` that can't be read is an error, not a reason to start empty, and so is a
+/// write-ahead log without its database ([`Error::OrphanedLog`]).
 pub fn open_or_import(dir: &Path) -> Result<Opened, Error> {
     let path = dir.join(DB_FILE);
     if path.exists() {
         let mut store = Store::open(&path)?;
         let (mut db, report) = store.load()?;
+        db.settings.clamp_to_ranges();
         let culled = db.tree.cull(db.settings.cull_seconds);
         store.save(&mut db)?;
         return Ok(Opened {
@@ -735,6 +772,10 @@ pub fn open_or_import(dir: &Path) -> Result<Opened, Error> {
             origin: Origin::Opened(report),
             culled,
         });
+    }
+    let log = dir.join(format!("{DB_FILE}-wal"));
+    if log.exists() {
+        return Err(Error::OrphanedLog(log));
     }
     let legacy_path = dir.join(LEGACY_FILE);
     if legacy_path.exists() {
