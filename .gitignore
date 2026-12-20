@@ -20,3 +20,7 @@ ipch/
 
 *.opendb
 procrastitracker/.vs
+# Rust
+/target
+# Generated benchmark databases (regenerate with bench/run-benchmarks.ps1)
+/bench/data

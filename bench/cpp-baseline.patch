@@ -1,0 +1,62 @@
+diff --git a/src/procrastitracker.cpp b/src/procrastitracker.cpp
+index 3971318..3407453 100644
+--- a/src/procrastitracker.cpp
++++ b/src/procrastitracker.cpp
+@@ -434,6 +434,16 @@ void MakeDPIAware() {
+     #endif
+ }
+ 
++// Benchmark builds only (bench/cpp-baseline.patch, not upstream code): PT_WINDOW_CLASS
++// and PT_DATA_DIR let this copy run next to an installed one, with its own single-instance
++// window class and database folder.
++static const char *ptwindowclass() {
++    static char cls[64];
++    DWORD n = GetEnvironmentVariableA("PT_WINDOW_CLASS", cls, sizeof(cls));
++    if (!n || n >= sizeof(cls)) strcpy(cls, "PROCRASTITRACKER");
++    return cls;
++}
++
+ int APIENTRY _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCmdLine,
+                        int nCmdShow) {
+     UNREFERENCED_PARAMETER(hPrevInstance);
+@@ -451,7 +461,7 @@ int APIENTRY _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCm
+                                     ICC_STANDARD_CLASSES | ICC_TREEVIEW_CLASSES |
+                                     ICC_USEREX_CLASSES | ICC_WIN95_CLASSES};
+     InitCommonControlsEx(&icc);
+-    HWND hWnd = FindWindowA("PROCRASTITRACKER", NULL);
++    HWND hWnd = FindWindowA(ptwindowclass(), NULL);
+     if (hWnd) {
+         // show the stats view of the existing instance
+         WPARAM wParam = MAKEWPARAM('ST', 0);
+@@ -472,14 +482,14 @@ int APIENTRY _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCm
+     wcex.hCursor = LoadCursor(NULL, IDC_ARROW);
+     wcex.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+     wcex.lpszMenuName = NULL;  // MAKEINTRESOURCE(IDC_PROCRASTITRACKER);
+-    wcex.lpszClassName = "PROCRASTITRACKER";
++    wcex.lpszClassName = ptwindowclass();
+     wcex.hIconSm = LoadIcon(wcex.hInstance, MAKEINTRESOURCE(IDI_PROCRASTITRACKER));
+     RegisterClassEx(&wcex);
+     hInst = hInstance;
+     registertimegraphclass();
+     whitebrush = CreateSolidBrush(0xFFFFFF);
+     greybrush = CreateSolidBrush(0xb99d7f);
+-    mainhwnd = CreateWindow("PROCRASTITRACKER", "procrastitracker", WS_OVERLAPPEDWINDOW,
++    mainhwnd = CreateWindow(ptwindowclass(), "procrastitracker", WS_OVERLAPPEDWINDOW,
+                             CW_USEDEFAULT, 0, 300, 150, NULL, NULL, hInstance, NULL);
+     if (!mainhwnd) panic("PT: Cannot create main window");
+     if ((WM_TASKBARCREATED = RegisterWindowMessage(TEXT("TaskbarCreated"))) == 0)
+@@ -494,6 +504,14 @@ int APIENTRY _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCm
+         databaseroot[0] = 0;
+     }
+     PathAppend(databaseroot, "procrastitrackerdbs\\");
++    {
++        char envdir[MAX_PATH];
++        DWORD n = GetEnvironmentVariableA("PT_DATA_DIR", envdir, MAX_PATH - 1);
++        if (n && n < MAX_PATH - 1) {
++            strcpy(databaseroot, envdir);
++            PathAddBackslashA(databaseroot);
++        }
++    }
+     SHCreateDirectoryEx(NULL, databaseroot, NULL);
+     strcpy(databasemain, databaseroot);
+     strcpy(databaseback, databaseroot);
