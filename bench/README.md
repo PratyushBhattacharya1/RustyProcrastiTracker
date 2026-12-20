@@ -25,10 +25,16 @@ database and measures:
 | Save | Sends `WM_QUERYENDSESSION`, the message Windows sends at logoff, which makes the app save. |
 | Exit | Posts the tray menu's *Exit* command and waits for the process to end (it saves once more). |
 
-With `--verify-pt` (on for the C++ baseline), the database the app saved is read back
-and compared with the input. Day records for today, which the app adds itself while
-it runs, are ignored. This checks the generator, `pt-legacy`'s reader and writer, and
-its model of the C++ app's load-time culling against the real C++ code.
+With `--verify-pt` (on for the C++ baseline), the harness checks that the app rewrote
+its database file, reads it back, and compares it with the input as the C++ app saves
+it right after loading: culled by `pt-legacy`'s model of its load-time culling, with all
+15 tags and the minimum-time filter in whole minutes. Day records from the day each run
+starts on (counting the database's day-start hour), which the app adds itself while it
+runs, are ignored. This checks the generator, `pt-legacy`'s reader and writer, and its
+culling model against the real C++ code; `pt-gen` databases are already culled, so only
+a database with short leaf days, such as a copy of a real one, exercises the culling
+model. The report gives only the number of differences; their paths (window titles)
+go to the console.
 
 ## The contract an app must follow
 

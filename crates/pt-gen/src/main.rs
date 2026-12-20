@@ -1,5 +1,4 @@
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use pt_gen::{Preset, generate};
 use pt_legacy::compare::{CompareOptions, compare};
@@ -44,7 +43,7 @@ fn main() -> ExitCode {
 fn cmd_generate(args: &[String]) -> Result<(), String> {
     let mut preset = Preset::ThreeYears;
     let mut seed = 1;
-    let mut end = utc_today()
+    let mut end = local_today()
         .add_days(-1)
         .ok_or("today's date is out of range")?;
     let (mut days, mut machines, mut novelty, mut out) = (None, None, None, None);
@@ -154,30 +153,62 @@ fn parse<T: std::str::FromStr>(v: &str, what: &str) -> Result<T, String> {
 
 fn parse_day(v: &str) -> Result<DayStamp, String> {
     match v {
-        "today" => return Ok(utc_today()),
+        "today" => return Ok(local_today()),
         "yesterday" => {
-            return utc_today()
+            return local_today()
                 .add_days(-1)
                 .ok_or_else(|| "date out of range".into());
         }
         _ => {}
     }
+    parse_ymd(v).ok_or_else(|| {
+        format!("bad date {v:?} (want YYYY-MM-DD between 2000 and 2127, today or yesterday)")
+    })
+}
+
+fn parse_ymd(v: &str) -> Option<DayStamp> {
     let parts: Vec<&str> = v.split('-').collect();
     if let [y, m, d] = parts[..]
         && let (Ok(y), Ok(m), Ok(d)) = (y.parse(), m.parse(), d.parse())
-        && let Some(day) = DayStamp::from_ymd(y, m, d)
     {
-        return Ok(day);
+        return DayStamp::from_ymd(y, m, d);
     }
-    Err(format!(
-        "bad date {v:?} (want YYYY-MM-DD between 2000 and 2127, today or yesterday)"
-    ))
+    None
 }
 
-fn utc_today() -> DayStamp {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    DayStamp::from_unix_days((secs / 86_400) as i64).expect("the clock is between 2000 and 2127")
+/// Today's local date, which the C++ app files samples under (not the UTC date).
+#[cfg(windows)]
+fn local_today() -> DayStamp {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: an all-zero SYSTEMTIME is valid and GetLocalTime fills it in.
+    let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is a valid out pointer.
+    unsafe { GetLocalTime(&mut st) };
+    DayStamp::from_ymd(
+        i32::from(st.wYear),
+        u32::from(st.wMonth),
+        u32::from(st.wDay),
+    )
+    .expect("the clock is between 2000 and 2127")
+}
+
+/// Today's local date from `date`, or the UTC date if that fails.
+#[cfg(not(windows))]
+fn local_today() -> DayStamp {
+    std::process::Command::new("date")
+        .arg("+%Y-%m-%d")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| parse_ymd(s.trim()))
+        .unwrap_or_else(|| {
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            DayStamp::from_unix_days((secs / 86_400) as i64)
+                .expect("the clock is between 2000 and 2127")
+        })
 }

@@ -202,18 +202,36 @@ pub fn memory(process: HANDLE) -> Memory {
     }
 }
 
-/// Today in local time, the day the C++ app files new samples under.
-pub fn local_today() -> DayStamp {
+fn local_time() -> SYSTEMTIME {
     // SAFETY: an all-zero SYSTEMTIME is valid and GetLocalTime fills it in.
     let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
     // SAFETY: `st` is a valid out pointer.
     unsafe { GetLocalTime(&mut st) };
+    st
+}
+
+fn day_of(st: &SYSTEMTIME) -> DayStamp {
     DayStamp::from_ymd(
         i32::from(st.wYear),
         u32::from(st.wMonth),
         u32::from(st.wDay),
     )
     .expect("the clock is between 2000 and 2127")
+}
+
+/// Today in local time.
+pub fn local_today() -> DayStamp {
+    day_of(&local_time())
+}
+
+/// The day the C++ app files a sample taken now under: local time moved back by its
+/// day-start preference (in hours), as `addtodatabase()` does.
+pub fn local_sample_day(day_start_hours: i32) -> DayStamp {
+    let st = local_time();
+    let today = day_of(&st);
+    let minutes =
+        i64::from(st.wHour) * 60 + i64::from(st.wMinute) - i64::from(day_start_hours) * 60;
+    today.add_days(minutes.div_euclid(24 * 60)).unwrap_or(today)
 }
 
 pub fn machine() -> Machine {

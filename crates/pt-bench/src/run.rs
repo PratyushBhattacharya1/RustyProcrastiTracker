@@ -28,7 +28,7 @@ pub struct RunConfig<'a> {
     pub data_dir: PathBuf,
     /// Given to the app as PT_WINDOW_CLASS: its single-instance window class.
     pub window_class: &'a str,
-    /// The file in `data_dir` whose size is reported after saving.
+    /// The file in `data_dir` the app saves, whose size is reported after saving.
     pub data_file: &'a str,
     pub idle: Duration,
     pub stats_window: bool,
@@ -54,6 +54,18 @@ impl Drop for Running {
 /// 4. saving, triggered the way logoff does it (`WM_QUERYENDSESSION`);
 /// 5. exiting through the tray menu's Exit command (which saves once more).
 pub fn run_once(cfg: &RunConfig) -> Result<RunMetrics, String> {
+    // The C++ baseline reads PT_DATA_DIR as an ANSI string into a MAX_PATH buffer and
+    // appends file names of up to 23 characters (db_BACKUP_YYYY_MM_DD.PT) to it. UTF-8
+    // takes at least as many bytes as any ANSI code page, so this errs on the safe side.
+    const MAX_DATA_DIR: usize = 260 - 1 - 1 - 23; // MAX_PATH less the NUL, a '\' and that name
+    let dir_len = cfg.data_dir.to_string_lossy().len();
+    if dir_len > MAX_DATA_DIR {
+        return Err(format!(
+            "the data folder {} is {dir_len} bytes long, more than the {MAX_DATA_DIR} the app can \
+             use: pick a shorter --work-dir or --label",
+            cfg.data_dir.display()
+        ));
+    }
     if let Some(h) = win::find_window(cfg.window_class) {
         return Err(format!(
             "a window of class {} is already open (pid {}): is an earlier benchmark instance still running?",

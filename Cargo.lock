@@ -80,6 +80,7 @@ name = "pt-gen"
 version = "0.1.0"
 dependencies = [
  "pt-legacy",
+ "windows-sys",
 ]
 
 [[package]]
