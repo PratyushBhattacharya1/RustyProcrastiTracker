@@ -90,7 +90,10 @@ In order. Each line gives the issues it closes, then what it does.
    The tree menu can focus the Time View graph and period tree on a single branch.
 6. **`m2/range-edits`: edits limited to the date range.** #112 and #4. Manual Override and
    Delete can act on the date range shown instead of all time, so a double merge can be
-   halved for the months it doubled.
+   halved for the months it doubled. Added separate Edit commands for the selected
+   branches and inclusive dates that match the view filters. Scaling preserves other
+   counters. Deleting removes
+   day records and keeps the nodes and tags.
 7. **`m2/rules`: rewrite and exclude rules.** #18, and the TODO's "exclude certain
    activities" and "strings filtered out of the title". A rules dialog: a regular
    expression with a replacement, applied to a sample before it is split into a path, so

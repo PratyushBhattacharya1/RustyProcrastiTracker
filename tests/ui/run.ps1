@@ -257,6 +257,37 @@ try {
     [void][Ui]::Send($main, 0, 0, [IntPtr]::Zero)
     Run-Tool $python @($dbScript, 'merge', $db, $legacyReference, $mergeSqlite)
 
+    Write-Host 'Scale and delete only the days in the displayed range'
+    [Ui]::Post($main, [Ui]::Command, 0x5354, [IntPtr]::Zero) # ST
+    $stats = Find-Window '#32770' 'Statistics View'
+    $tree = Find-Control $stats 1000
+    [Ui]::Text((Find-Control $stats 1019), '')
+    Select-Combo $stats 1039 0 # Today
+    [void](Wait-For 'Today fixture to appear' {
+        [Ui]::VisibleTreeRows($tree, 'UI fixture this day') -eq 1
+    })
+    if (-not [Ui]::SelectTreeRow($tree, 'UI fixture this day')) { throw 'Date edit fixture row is missing' }
+    [Ui]::Post($stats, [Ui]::Command, 0x524F, [IntPtr]::Zero) # RO
+    $inputDialog = Find-Window '#32770' 'Manual Override in Date Range'
+    [Ui]::Text((Find-Control $inputDialog 1048), '50')
+    [Ui]::Post($inputDialog, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $inputDialog
+    [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
+    Run-Tool $python @($dbScript, 'range-scale', $db)
+
+    if (-not [Ui]::SelectTreeRow($tree, 'UI fixture this day')) { throw 'Scaled fixture row is missing' }
+    [Ui]::Post($stats, [Ui]::Command, 0x5244, [IntPtr]::Zero) # RD
+    $confirm = Find-Window '#32770' 'Delete Time in Date Range'
+    [Ui]::Post($confirm, [Ui]::Command, 1, (Find-Control $confirm 1))
+    Close-Wait $confirm
+    [void](Wait-For 'deleted day to leave the Today view' {
+        [Ui]::VisibleTreeRows($tree, 'UI fixture this day') -eq 0
+    })
+    [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
+    Run-Tool $python @($dbScript, 'range-delete', $db)
+    [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $stats
+
     [Ui]::Post($main, [Ui]::Command, 0x4558, [IntPtr]::Zero) # EX
     if (-not $app.WaitForExit(10000) -or $app.ExitCode -ne 0) { throw 'Test app did not exit cleanly' }
     Write-Host 'Windows UI tests passed'

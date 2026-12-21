@@ -6,9 +6,9 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateMenu, CreatePopupMenu, MB_ICONEXCLAMATION, MB_ICONWARNING, MB_OK,
-    MB_OKCANCEL, MESSAGEBOX_STYLE, MF_POPUP, MF_SEPARATOR, MF_STRING, MessageBoxW, SM_CYMENU,
-    SetMenu,
+    AppendMenuW, CreateMenu, CreatePopupMenu, MB_DEFBUTTON2, MB_ICONEXCLAMATION, MB_ICONWARNING,
+    MB_OK, MB_OKCANCEL, MESSAGEBOX_STYLE, MF_POPUP, MF_SEPARATOR, MF_STRING, MessageBoxW,
+    SM_CYMENU, SetMenu,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -22,6 +22,8 @@ use super::{Stats, dpi_scale, key_down, with};
 const MENU_SELECT_ALL: u16 = u16::from_be_bytes(*b"SA");
 const MENU_APPLY_TAG: u16 = u16::from_be_bytes(*b"AT");
 const MENU_OVERRIDE: u16 = u16::from_be_bytes(*b"MO");
+const MENU_RANGE_OVERRIDE: u16 = u16::from_be_bytes(*b"RO");
+const MENU_RANGE_DELETE: u16 = u16::from_be_bytes(*b"RD");
 const MENU_HIDE: u16 = u16::from_be_bytes(*b"HI");
 const MENU_UNHIDE: u16 = u16::from_be_bytes(*b"UH");
 const MENU_MERGE_SUBSTRING: u16 = u16::from_be_bytes(*b"MS");
@@ -52,6 +54,10 @@ pub(super) fn create_edit_menu(dialog: HWND) -> Option<TrackingTip> {
             (None, PCWSTR::null()),
             (Some(MENU_APPLY_TAG), w!("Apply &Tag to Nodes\tT")),
             (Some(MENU_OVERRIDE), w!("Manual &Override...\tCtrl+C")),
+            (
+                Some(MENU_RANGE_OVERRIDE),
+                w!("Manual Override in Date Range..."),
+            ),
             (Some(MENU_HIDE), w!("&Hide\tCtrl+H")),
             (Some(MENU_UNHIDE), w!("&Unhide\tCtrl+U")),
             (None, PCWSTR::null()),
@@ -62,6 +68,7 @@ pub(super) fn create_edit_menu(dialog: HWND) -> Option<TrackingTip> {
             (Some(MENU_MERGE), w!("&Merge Nodes\tCtrl+M")),
             (None, PCWSTR::null()),
             (Some(MENU_DELETE), w!("&Delete Nodes...")),
+            (Some(MENU_RANGE_DELETE), w!("Delete Time in Date Range...")),
         ] {
             let _ = match id {
                 Some(id) => AppendMenuW(edit, MF_STRING, usize::from(id), text),
@@ -100,6 +107,8 @@ pub(super) fn menu_tip(id: u16) -> Option<&'static str> {
             "Scales the time recorded on every selected node by a percentage, for correcting \
              time that was tracked wrongly.\r\nWarning: irreversible."
         }
+        MENU_RANGE_OVERRIDE => "Scales active time in the selected branches on the dates shown.",
+        MENU_RANGE_DELETE => "Removes day records in the selected branches on the dates shown.",
         MENU_HIDE => {
             "Takes every selected node out of the tree. They can be brought back with Unhide \
              on a node above them."
@@ -132,6 +141,8 @@ pub(super) fn command(dialog: HWND, id: u16) -> bool {
             with(Stats::select_all);
         }
         MENU_OVERRIDE => scale_selection(dialog),
+        MENU_RANGE_OVERRIDE => edit_in_range(dialog, false),
+        MENU_RANGE_DELETE => edit_in_range(dialog, true),
         MENU_HIDE => edit_selection(edit::hide),
         MENU_UNHIDE => edit_selection(edit::unhide),
         MENU_MERGE_SUBSTRING => merge_substring_siblings(dialog),
@@ -197,6 +208,54 @@ fn scale_selection(dialog: HWND) {
         return;
     };
     edit_selection(|tree, nodes| edit::scale_time(tree, nodes, percent));
+}
+
+/// Capture the dates and selection before opening the modal dialog.
+fn edit_in_range(dialog: HWND, delete: bool) {
+    let Some(nodes) = live_selection().filter(|nodes| !nodes.is_empty()) else {
+        return;
+    };
+    let Some(filter) = with(|s| s.filter.clone()) else {
+        return;
+    };
+    let (first, last) = (filter.first, filter.last);
+    if first > last {
+        return;
+    }
+    let changed = if delete {
+        let confirmed = message_box(
+            dialog,
+            &format!(
+                "Remove day records matching the view filters in the selected branches \
+                 from {first} through {last}?\r\n\r\nThis cannot be undone."
+            ),
+            "Delete Time in Date Range",
+            MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2,
+        );
+        confirmed == 1
+            && app::with(|app| edit::delete_time_in_range(&mut app.db_mut().tree, &nodes, &filter))
+                == Some(true)
+    } else {
+        let Some(text) = dialogs::input(
+            dialog,
+            "Manual Override in Date Range",
+            &format!(
+                "Scale matching time, {first} to {last}.\r\n\
+                 Enter percentage (100 = no change)."
+            ),
+            "100",
+        ) else {
+            return;
+        };
+        let Some(percent) = edit::parse_scale_percent(&text) else {
+            return;
+        };
+        app::with(|app| edit::scale_time_in_range(&mut app.db_mut().tree, &nodes, &filter, percent))
+            == Some(true)
+    };
+    if changed {
+        with(Stats::render);
+    }
 }
 
 /// Merging in the siblings deletes them, and they may well be selected themselves, so

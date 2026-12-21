@@ -252,6 +252,12 @@ impl Default for Tree {
     }
 }
 
+fn day_indices(days: &[Day], range: &std::ops::RangeInclusive<Date>) -> std::ops::Range<usize> {
+    let start = days.partition_point(|day| day.date < *range.start());
+    let end = days.partition_point(|day| day.date <= *range.end());
+    start..end.max(start)
+}
+
 impl Tree {
     /// A tree holding just a root with an empty name. As far as [`Changes`] go,
     /// everything in it is new.
@@ -470,6 +476,46 @@ impl Tree {
         for date in dates {
             self.changes.day(id, date);
         }
+    }
+
+    /// Changes active seconds on the day's records in an inclusive range.
+    pub(crate) fn scale_days(
+        &mut self,
+        id: NodeId,
+        range: &std::ops::RangeInclusive<Date>,
+        percent: u32,
+    ) -> bool {
+        let days = &mut self.node_mut(id).days;
+        let mut dates = Vec::new();
+        let indices = day_indices(days, range);
+        for day in &mut days[indices] {
+            // Multiply before dividing so a whole second is never lost to float rounding.
+            let seconds = u64::from(day.active_seconds) * u64::from(percent) / 100;
+            let seconds = u32::try_from(seconds).unwrap_or(u32::MAX);
+            if day.active_seconds != seconds {
+                day.active_seconds = seconds;
+                dates.push(day.date);
+            }
+        }
+        for &date in &dates {
+            self.changes.day(id, date);
+        }
+        !dates.is_empty()
+    }
+
+    /// Removes the day records in an inclusive range, keeping the node.
+    pub(crate) fn remove_days(
+        &mut self,
+        id: NodeId,
+        range: &std::ops::RangeInclusive<Date>,
+    ) -> bool {
+        let days = &mut self.node_mut(id).days;
+        let indices = day_indices(days, range);
+        let removed: Vec<_> = days.drain(indices).map(|day| day.date).collect();
+        for &date in &removed {
+            self.changes.day_removed(id, date);
+        }
+        !removed.is_empty()
     }
 
     pub fn set_tag(&mut self, id: NodeId, tag: usize) {

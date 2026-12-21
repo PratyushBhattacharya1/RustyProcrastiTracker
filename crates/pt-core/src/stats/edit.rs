@@ -2,6 +2,9 @@
 //! nodes the selected rows stand for (see [`super::Row::node`]) and records its changes
 //! in the tree, so the next save writes them.
 
+use super::{Filter, counted};
+use std::collections::HashSet;
+
 use crate::{Date, NodeId, Tree};
 
 /// Gives each node `tag`. Returns whether any node changed.
@@ -53,6 +56,51 @@ pub fn scale_time(tree: &mut Tree, nodes: &[NodeId], percent: u32) -> bool {
         changed = true;
     }
     changed
+}
+
+/// Scales active seconds in the selected branches in the view, on inclusive dates.
+pub fn scale_time_in_range(
+    tree: &mut Tree,
+    nodes: &[NodeId],
+    filter: &Filter,
+    percent: u32,
+) -> bool {
+    if percent > MAX_SCALE_PERCENT || percent == 100 || filter.first > filter.last {
+        return false;
+    }
+    let range = filter.first..=filter.last;
+    let mut changed = false;
+    for id in selected_branches(tree, nodes, filter) {
+        changed |= tree.scale_days(id, &range, percent);
+    }
+    changed
+}
+
+/// Removes day records in the selected branches in the view, on inclusive dates.
+pub fn delete_time_in_range(tree: &mut Tree, nodes: &[NodeId], filter: &Filter) -> bool {
+    if filter.first > filter.last {
+        return false;
+    }
+    let range = filter.first..=filter.last;
+    let mut changed = false;
+    for id in selected_branches(tree, nodes, filter) {
+        changed |= tree.remove_days(id, &range);
+    }
+    changed
+}
+
+/// Visit overlapping selections once. Keep only nodes whose days counted in the view.
+fn selected_branches(tree: &Tree, nodes: &[NodeId], filter: &Filter) -> HashSet<NodeId> {
+    let mut picked = HashSet::new();
+    let mut pending = nodes.to_vec();
+    while let Some(id) = pending.pop() {
+        if let Some(node) = tree.get(id).filter(|_| picked.insert(id)) {
+            pending.extend_from_slice(node.children());
+        }
+    }
+    let matches = counted(tree, filter).counts;
+    picked.retain(|id| matches[id.index()]);
+    picked
 }
 
 /// Hides each node but the root.
@@ -280,6 +328,83 @@ mod tests {
         assert_eq!(parse_scale_percent("10001"), None);
         assert_eq!(parse_scale_percent("abc"), None);
         assert_eq!(parse_scale_percent("-5"), None);
+    }
+
+    #[test]
+    fn date_edits_apply_once_to_overlapping_branches_and_keep_other_days() {
+        let mut tree = Tree::new();
+        let parent = tree.insert_path(&["a"]);
+        let leaf = tree.insert_path(&["a", "x"]);
+        let other = tree.insert_path(&["b"]);
+        let before = date("2026-12-01");
+        let first = date("2026-12-02");
+        let last = date("2026-12-03");
+        let after = date("2026-12-04");
+        for id in [parent, leaf, other] {
+            for d in [before, first, last, after] {
+                tree.add_day(id, day(&d.to_string(), 0, 600));
+            }
+        }
+        tree.set_tag(leaf, 8);
+        tree.clear_changes();
+        let selected = [leaf, parent, leaf];
+        let filter = Filter {
+            first,
+            last,
+            ..Filter::default()
+        };
+        assert!(!scale_time_in_range(&mut tree, &selected, &filter, 100));
+        assert!(scale_time_in_range(&mut tree, &selected, &filter, 50));
+        assert_eq!(tree.changes().days().len(), 4);
+        for id in [parent, leaf] {
+            assert_eq!(tree.node(id).day(first).unwrap().active_seconds, 300);
+            assert_eq!(tree.node(id).day(last).unwrap().active_seconds, 300);
+            assert_eq!(tree.node(id).day(first).unwrap().semi_idle_seconds, 60);
+        }
+        let inverted = Filter {
+            first: last,
+            last: first,
+            ..Filter::default()
+        };
+        assert!(!delete_time_in_range(&mut tree, &selected, &inverted));
+        assert!(delete_time_in_range(&mut tree, &selected, &filter));
+        assert_eq!(tree.changes().days().len(), 0);
+        assert_eq!(tree.changes().removed_days().len(), 4);
+        for id in [parent, leaf] {
+            let days = tree.node(id).days();
+            assert_eq!(days.len(), 2);
+            assert_eq!((days[0].date, days[0].active_seconds), (before, 600));
+            assert_eq!((days[1].date, days[1].active_seconds), (after, 600));
+        }
+        assert_eq!(tree.node(leaf).tag(), 8);
+        assert_eq!(tree.node(other).days().len(), 4);
+    }
+
+    #[test]
+    fn date_edits_respect_the_view_filters_even_with_root_selected() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        let program = tree.insert_path(&["a"]);
+        let visible = tree.insert_path(&["a", "visible"]);
+        let hidden = tree.insert_path(&["a", "hidden"]);
+        let other = tree.insert_path(&["b"]);
+        let today = date("2026-12-01");
+        for id in [visible, hidden, other] {
+            tree.add_day(id, day("2026-12-01", 0, 90));
+        }
+        tree.set_hidden(hidden, true);
+        let filter = Filter {
+            program: Some(program),
+            exclude_hidden: true,
+            ..Filter::default()
+        };
+        assert!(scale_time_in_range(&mut tree, &[root], &filter, 70));
+        assert_eq!(tree.node(visible).day(today).unwrap().active_seconds, 63);
+        assert!(delete_time_in_range(&mut tree, &[root], &filter));
+        assert!(tree.node(visible).day(today).is_none());
+        for id in [hidden, other] {
+            assert_eq!(tree.node(id).day(today).unwrap().active_seconds, 90);
+        }
     }
 
     #[test]

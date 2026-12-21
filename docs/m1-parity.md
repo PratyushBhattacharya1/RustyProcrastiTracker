@@ -156,6 +156,8 @@ Statistics window:
     time of exactly midnight is shown,** where the C++ app took minute 0 to mean none.
 19. **Manual Override ignores text that isn't a whole percentage** (0 to 10,000). The
     C++ app's `atoi` scaled the time to nothing.
+    The Edit menu also offers date-range override and deletion for selected branches
+    in the filtered view.
 20. **Sizes in pixels scale with the monitor's DPI:** the minimum bar width and the
     window's minimum size.
 
