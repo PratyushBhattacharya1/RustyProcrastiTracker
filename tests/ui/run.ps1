@@ -1,0 +1,203 @@
+#Requires -Version 5.1
+param([string]$BinDir = (Join-Path $PSScriptRoot '..\..\target\debug'))
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$BinDir = (Resolve-Path -LiteralPath $BinDir).Path
+$python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+$dbScript = Join-Path $PSScriptRoot 'database.py'
+Add-Type -Path (Join-Path $PSScriptRoot 'Win32.cs') -ReferencedAssemblies 'Accessibility'
+[void][Ui]::SetProcessDPIAware()
+Add-Type -AssemblyName System.Windows.Forms
+
+function Run-Tool([string]$Exe, [string[]]$Arguments) {
+    & $Exe @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$(Split-Path -Leaf $Exe) exited with code $LASTEXITCODE" }
+}
+
+function Wait-For([string]$Description, [scriptblock]$Check) {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        [Windows.Forms.Application]::DoEvents()
+        $value = & $Check
+        if ($value) { return $value }
+        Start-Sleep -Milliseconds 100
+    } while ($watch.Elapsed.TotalSeconds -lt 15)
+    throw "Timed out waiting for $Description"
+}
+
+function Find-Window([string]$Class, [string]$Title = '') {
+    Wait-For "$Class $Title in the test process" {
+        if ($app.HasExited) { throw "Test app exited with code $($app.ExitCode)" }
+        $window = [Ui]::Find($app.Id, $Class, $Title)
+        if ($window -ne [IntPtr]::Zero) { $window }
+    }
+}
+
+function Find-Control([IntPtr]$Window, [int]$Id) {
+    Wait-For "control $Id" {
+        $child = [Ui]::GetDlgItem($Window, $Id)
+        if ($child -ne [IntPtr]::Zero) { $child }
+    }
+}
+
+function Find-FileNameEdit([IntPtr]$Dialog) {
+    try {
+        Wait-For 'the filename field' {
+            $field = [Ui]::FileNameEdit($Dialog)
+            if ($field -ne [IntPtr]::Zero) { $field }
+        }
+    }
+    catch {
+        Write-Host "Visible dialog controls: $([Ui]::ControlTypes($Dialog))"
+        throw
+    }
+}
+
+
+function Close-Wait([IntPtr]$Window) {
+    [void](Wait-For 'the dialog to close' { -not [Ui]::IsWindow($Window) })
+}
+
+function Select-Combo([IntPtr]$Window, [int]$Id, [int]$Index) {
+    $combo = Find-Control $Window $Id
+    if ([Ui]::Send($combo, [Ui]::ComboSelect, $Index, [IntPtr]::Zero).ToInt32() -ne $Index) {
+        throw "Combo box $Id has no item $Index"
+    }
+    # CB_SETCURSEL does not send CBN_SELENDOK to the dialog.
+    [Ui]::Post($Window, [Ui]::Command, (9 -shl 16) -bor $Id, $combo)
+}
+
+function Save-Export([int]$Command, [string]$Title, [string]$Path) {
+    [Ui]::Post($main, [Ui]::Command, $Command, [IntPtr]::Zero)
+    $save = Find-Window '#32770' $Title
+    [Ui]::Text((Find-FileNameEdit $save), $Path)
+    [Ui]::Post($save, [Ui]::Command, 1, (Find-Control $save 1))
+    Close-Wait $save
+    [void](Wait-For 'the export file' { Test-Path -LiteralPath $Path -PathType Leaf })
+    [void][Ui]::Send($main, 0, 0, [IntPtr]::Zero) # Wait for the export handler to finish.
+}
+
+$token = [guid]::NewGuid().ToString('N')
+$scratch = Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) "pt-ui-$token"
+$class = "PT_UI_$token"
+$app = $null
+$sample = $null
+[void](New-Item -ItemType Directory -Path $scratch)
+try {
+    $dataDir = (New-Item -ItemType Directory -Path (Join-Path $scratch 'app')).FullName
+    $db = Join-Path $dataDir 'db.sqlite'
+    $gen = Join-Path $BinDir 'pt-gen.exe'
+    $dbTool = Join-Path $BinDir 'pt-db.exe'
+    $basePt = Join-Path $scratch 'base.PT'
+    $mergePt = Join-Path $scratch 'merge.PT'
+    $mergeSqlite = Join-Path $scratch 'merge.sqlite'
+    Run-Tool $gen @('generate', '--preset', 'tiny', '--days', '1', '--end', '2020-01-02', '--out', $basePt) | Out-Null
+    Run-Tool $gen @('generate', '--preset', 'tiny', '--days', '1', '--end', '2020-02-03', '--out', $mergePt) | Out-Null
+    Run-Tool $dbTool @('import', $basePt, $db) | Out-Null
+    Run-Tool $dbTool @('import', $mergePt, $mergeSqlite) | Out-Null
+    Run-Tool $python @($dbScript, 'seed', $db)
+
+    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $BinDir 'procrastitracker.exe'))
+    $start.UseShellExecute = $false
+    $start.WorkingDirectory = $scratch
+    $start.EnvironmentVariables['PT_DATA_DIR'] = $dataDir
+    $start.EnvironmentVariables['PT_WINDOW_CLASS'] = $class
+    $app = [Diagnostics.Process]::Start($start)
+    $main = Find-Window $class
+
+    Write-Host 'Tracker saves the synthetic foreground window'
+    $sample = [Windows.Forms.Form]::new()
+    $sample.Text = "PT UI sample $token"
+    $sample.Show()
+    $processName = (Get-Process -Id $PID).ProcessName.ToLowerInvariant()
+    $samplePath = "$processName - $($sample.Text)"
+    [void](Wait-For 'the synthetic window to get focus' {
+        [Ui]::Activate($sample.Handle)
+        [Ui]::GetForegroundWindow() -eq $sample.Handle
+    })
+    [void](Wait-For 'the foreground sample to be saved' {
+        [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
+        [int](Run-Tool $python @($dbScript, 'sample', $db, $samplePath)) -gt 0
+    })
+    $sample.Dispose()
+    $sample = $null
+
+    Write-Host 'Away dialog records accepted time and discards declined time'
+    [Ui]::Post($main, [Ui]::Away, 0, [IntPtr]4900)
+    $away = Find-Window '#32770' 'ProcrastiTracker away time'
+    [Ui]::Post($away, [Ui]::Command, 1007, (Find-Control $away 1007))
+    Close-Wait $away
+    [Ui]::Post($main, [Ui]::Away, 0, [IntPtr]5100)
+    $away = Find-Window '#32770' 'ProcrastiTracker away time'
+    [Ui]::Post($away, [Ui]::Command, 1011, (Find-Control $away 1011))
+    Close-Wait $away
+    [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
+    Run-Tool $python @($dbScript, 'away', $db)
+
+    Write-Host 'Statistics tabs and filters update the accessible view'
+    [Ui]::Post($main, [Ui]::Command, 0x5354, [IntPtr]::Zero) # ST
+    $stats = Find-Window '#32770' 'Statistics View'
+    $tree = Find-Control $stats 1000
+    $tabs = Find-Control $stats 1042
+    $period = Find-Control $stats 1043
+    $visible = 'UI fixture visible'
+    $filtered = 'UI fixture filtered'
+    [void](Wait-For 'both fixture rows' {
+        [Ui]::VisibleTreeRows($tree, $visible) -eq 1 -and [Ui]::VisibleTreeRows($tree, $filtered) -eq 1
+    })
+    [Ui]::ClickTab($tabs, 'Time View')
+    [void](Wait-For 'the Time View tab to show' { [Ui]::IsWindowVisible($period) })
+    [Ui]::ClickTab($tabs, 'Statistics')
+    [void](Wait-For 'the Statistics tab to show' { [Ui]::IsWindowVisible($tree) })
+    Select-Combo $stats 1039 0 # Today
+    [void](Wait-For 'the date filter to remove historical rows' { [Ui]::VisibleTreeRows($tree, $visible) -eq 0 })
+    Select-Combo $stats 1039 10 # All Time
+    [void](Wait-For 'All Time to restore historical rows' { [Ui]::VisibleTreeRows($tree, $visible) -eq 1 })
+    [Ui]::Text((Find-Control $stats 1019), $visible)
+    [void](Wait-For 'the text filter to keep one fixture row' {
+        [Ui]::VisibleTreeRows($tree, $visible) -eq 1 -and [Ui]::VisibleTreeRows($tree, $filtered) -eq 0
+    })
+    [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $stats
+
+    Write-Host 'HTML and SQLite exports keep the filtered view'
+    $html = Join-Path $scratch 'view.html'
+    $sqlite = Join-Path $scratch 'view.sqlite'
+    Save-Export 0x4548 'Save Exported HTML File As...' $html # EH
+    $page = [IO.File]::ReadAllText($html)
+    if (-not $page.Contains($visible) -or $page.Contains($filtered)) {
+        throw 'HTML export did not contain the filtered view'
+    }
+    Save-Export 0x4546 'Save Exported Database View As...' $sqlite # EF
+    Run-Tool $python @($dbScript, 'export', $sqlite)
+
+    Write-Host 'Merge a .PT file and a SQLite file from the open dialog'
+    foreach ($path in @($mergePt, $mergeSqlite)) {
+        [Ui]::Post($main, [Ui]::Command, 0x4D44, [IntPtr]::Zero) # MD
+        $open = Find-Window '#32770' 'Merge Database File Into Current Database...'
+        [Ui]::Text((Find-FileNameEdit $open), $path)
+        [Ui]::Post($open, [Ui]::Command, 1, (Find-Control $open 1))
+        Close-Wait $open
+    }
+    [void][Ui]::Send($main, 0, 0, [IntPtr]::Zero)
+    Run-Tool $python @($dbScript, 'merge', $db, $mergeSqlite)
+
+    [Ui]::Post($main, [Ui]::Command, 0x4558, [IntPtr]::Zero) # EX
+    if (-not $app.WaitForExit(10000) -or $app.ExitCode -ne 0) { throw 'Test app did not exit cleanly' }
+    Write-Host 'Windows UI tests passed'
+}
+finally {
+    if ($sample) { $sample.Dispose() }
+    if ($app) {
+        try {
+            if (-not $app.HasExited) {
+                $app.Kill()
+                if (-not $app.WaitForExit(10000)) { throw 'Test app did not stop' }
+            }
+        }
+        finally { $app.Dispose() }
+    }
+    Remove-Item -LiteralPath $scratch -Recurse -Force
+}
