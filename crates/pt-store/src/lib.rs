@@ -24,7 +24,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pt_core::rules::{Field, Rule};
+use pt_core::rules::{Field, Rule, TagMatch};
 use pt_core::{BuildReport, CullStats, Database, Date, Day, Rgb, Settings, Tag, Tree, TreeBuilder};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -569,30 +569,6 @@ fn load_settings(conn: &Connection) -> Result<(Settings, Vec<usize>, bool), Erro
     }
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let old = version == 1;
-    if version >= 3 {
-        let mut rules = conn
-            .prepare("SELECT kind, pattern, replacement FROM tracking_rules ORDER BY position")?;
-        let mut rows = rules.query([])?;
-        while let Some(row) = rows.next()? {
-            let pattern = row.get(1)?;
-            let rule = match row.get_ref(0)?.as_str()? {
-                "rewrite" => Rule::Rewrite {
-                    pattern,
-                    replacement: row.get(2)?,
-                },
-                "program" => Rule::Exclude {
-                    pattern,
-                    field: Field::Program,
-                },
-                "title" => Rule::Exclude {
-                    pattern,
-                    field: Field::Title,
-                },
-                kind => return Err(Error::Corrupt(format!("unknown tracking rule: {kind}"))),
-            };
-            settings.rules.push(rule);
-        }
-    }
     let mut tags = vec![settings.tags[0].clone()];
     let mut slots = vec![0];
     let mut complete = found == pt_core::SETTING_NAMES.len();
@@ -635,6 +611,55 @@ fn load_settings(conn: &Connection) -> Result<(Settings, Vec<usize>, bool), Erro
         slots = (0..settings.tags.len()).collect();
     } else if saw_zero || tags.len() > 1 {
         settings.tags = tags;
+    }
+    if version >= 3 {
+        let query = if version == 3 {
+            "SELECT kind, pattern, replacement, NULL FROM tracking_rules ORDER BY position"
+        } else {
+            "SELECT kind, pattern, replacement, tag FROM tracking_rules ORDER BY position"
+        };
+        let mut rules = conn.prepare(query)?;
+        let mut rows = rules.query([])?;
+        while let Some(row) = rows.next()? {
+            let pattern = row.get(1)?;
+            let kind = row.get_ref(0)?.as_str()?;
+            let rule = match kind {
+                "rewrite" => Rule::Rewrite {
+                    pattern,
+                    replacement: row.get(2)?,
+                },
+                "program" => Rule::Exclude {
+                    pattern,
+                    field: Field::Program,
+                },
+                "title" => Rule::Exclude {
+                    pattern,
+                    field: Field::Title,
+                },
+                "tag-substring" | "tag-regex" => {
+                    let raw: Option<i64> = row.get(3)?;
+                    let slot = raw
+                        .and_then(|value| usize::try_from(value).ok())
+                        .and_then(|value| slots.binary_search(&value).ok());
+                    let Some(slot) = slot.filter(|&slot| slot != 0) else {
+                        complete = false;
+                        continue;
+                    };
+                    let mode = if kind == "tag-substring" {
+                        TagMatch::Substring
+                    } else {
+                        TagMatch::Regex
+                    };
+                    Rule::Tag {
+                        mode,
+                        pattern,
+                        slot,
+                    }
+                }
+                kind => return Err(Error::Corrupt(format!("unknown tracking rule: {kind}"))),
+            };
+            settings.rules.push(rule);
+        }
     }
     Ok((settings, slots, complete && (old || saw_zero)))
 }
@@ -763,24 +788,36 @@ fn write_settings(tx: &Transaction<'_>, settings: &Settings) -> rusqlite::Result
     }
     tx.execute("DELETE FROM tracking_rules", [])?;
     let mut stmt = tx.prepare_cached(
-        "INSERT INTO tracking_rules (position, kind, pattern, replacement) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO tracking_rules (position, kind, pattern, replacement, tag)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
     for (i, rule) in settings.rules.iter().enumerate() {
-        let (kind, pattern, replacement) = match rule {
+        let (kind, pattern, replacement, slot) = match rule {
             Rule::Rewrite {
                 pattern,
                 replacement,
-            } => ("rewrite", pattern, replacement.as_str()),
+            } => ("rewrite", pattern, replacement.as_str(), None),
             Rule::Exclude {
                 field: Field::Program,
                 pattern,
-            } => ("program", pattern, ""),
+            } => ("program", pattern, "", None),
             Rule::Exclude {
                 field: Field::Title,
                 pattern,
-            } => ("title", pattern, ""),
+            } => ("title", pattern, "", None),
+            Rule::Tag {
+                mode,
+                pattern,
+                slot,
+            } => {
+                let kind = match mode {
+                    TagMatch::Substring => "tag-substring",
+                    TagMatch::Regex => "tag-regex",
+                };
+                (kind, pattern, "", Some(*slot as i64))
+            }
         };
-        stmt.execute(params![i as i64, kind, pattern, replacement])?;
+        stmt.execute(params![i as i64, kind, pattern, replacement, slot])?;
     }
     Ok(())
 }

@@ -105,7 +105,11 @@ In order. Each line gives the issues it closes, then what it does.
    lowercase executable name without its extension. View exports omit private rules.
 8. **`m2/auto-tag`: tag by rule.** #48, #74, #96, and the TODO's persistent substring
    tagging. A rule (substring or regular expression) tags matching nodes now and as they
-   appear.
+   appear. Tracking Rules offers case-insensitive substring and regex auto-tags.
+   The first matching rule wins. Applying rules to existing nodes preserves explicit
+   tags. New tracked, away, and merged nodes use the same rule matching. Rule targets
+   follow renamed tags, and deleting a tag removes its rules.
+   SQLite schema 4 migrates existing tracking rules from schema 3.
 9. **`m2/idle`: what counts as active.** #86, #90, #42. Programs that never count as idle
    while in front (video players), the webcam or microphone being in use (Windows records
    this in the registry), and an option to take back the minutes before going idle

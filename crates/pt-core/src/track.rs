@@ -131,6 +131,38 @@ pub fn record(db: &mut Database, text: &str, at: LocalTime, hit: Hit) -> NodeId 
     id
 }
 
+/// Records a foreground sample after applying the configured title and auto-tag rules.
+pub fn record_foreground(
+    db: &mut Database,
+    rules: &crate::rules::Rules,
+    program: &str,
+    site: &str,
+    title: &str,
+    at: LocalTime,
+    hit: Hit,
+) -> Option<NodeId> {
+    let title = rules.title(program, title)?;
+    let text = sample_text(program, site, &title);
+    if text.is_empty() {
+        return None;
+    }
+    Some(record_tagged(db, rules, &text, at, hit))
+}
+
+/// Records time and tags any newly created nodes on its path.
+pub fn record_tagged(
+    db: &mut Database,
+    rules: &crate::rules::Rules,
+    text: &str,
+    at: LocalTime,
+    hit: Hit,
+) -> NodeId {
+    let first = db.tree.id_bound();
+    let id = record(db, text, at, hit);
+    rules.tag_new_nodes(&mut db.tree, first, db.settings.tags.len());
+    id
+}
+
 /// How long the user has been idle, as the tracker counts it: the time since the last
 /// input, or none while a fullscreen window is in front (a video, a game played with a
 /// controller) if the settings count that as input.

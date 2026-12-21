@@ -183,3 +183,6 @@ Installer:
 
 Tracking Rules in the tray menu can exclude original program names or titles and
 rewrite titles before new samples are recorded. Saved rules are kept in SQLite.
+
+Auto-tag rules can assign tags to new nodes or to existing nodes without a tag.
+Substring matching ignores case. The first matching rule assigns the tag.

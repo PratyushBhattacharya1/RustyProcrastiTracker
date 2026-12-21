@@ -118,7 +118,7 @@ fn remove(dialog: HWND, index: usize) {
         "Remove this tag? Its nodes will inherit the tag of their parent.",
         MB_OKCANCEL | MB_ICONWARNING,
     );
-    if answer != IDOK || app::with(|app| app.db_mut().remove_tag(index)) != Some(true) {
+    if answer != IDOK || app::with(|app| app.remove_tag(index)) != Some(true) {
         return;
     }
     with(|s| {

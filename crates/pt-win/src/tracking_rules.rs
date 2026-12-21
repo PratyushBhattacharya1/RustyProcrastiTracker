@@ -2,9 +2,11 @@
 
 use std::cell::Cell;
 
-use pt_core::rules::{Field, Rule, Rules};
+use pt_core::rules::{Field, Rule, Rules, TagMatch};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Controls::EM_SETLIMITTEXT;
+use windows::Win32::UI::Controls::{
+    BST_CHECKED, CheckDlgButton, EM_SETLIMITTEXT, IsDlgButtonChecked,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     DialogBoxParamW, EndDialog, GWLP_USERDATA, GetDlgItem, GetDlgItemTextW, GetWindowLongPtrW,
@@ -32,8 +34,16 @@ const SAMPLE: i32 = 1069;
 const TEST: i32 = 1070;
 const RESULT: i32 = 1071;
 const SAMPLE_LABEL: i32 = 1072;
+const TARGET_TAG: i32 = 1073;
+const TAG_EXISTING: i32 = 1074;
 const MAX_INPUT: usize = 4096;
-const KINDS: [&str; 3] = ["Rewrite title", "Exclude program", "Exclude title"];
+const KINDS: [&str; 5] = [
+    "Rewrite title",
+    "Exclude program",
+    "Exclude title",
+    "Tag by substring",
+    "Tag by regex",
+];
 
 thread_local! {
     static OPEN: Cell<bool> = const { Cell::new(false) };
@@ -41,11 +51,19 @@ thread_local! {
 
 struct Editor {
     rules: Vec<Rule>,
+    tags: Vec<String>,
     compiled: Option<Rules>,
+    tag_existing: bool,
 }
 
 pub fn show(owner: HWND) {
-    let Some(rules) = crate::app::with(|app| app.settings().rules.clone()) else {
+    let Some((rules, tags)) = crate::app::with(|app| {
+        let settings = app.settings();
+        (
+            settings.rules.clone(),
+            settings.tags.iter().map(|tag| tag.name.clone()).collect(),
+        )
+    }) else {
         return;
     };
     if OPEN.replace(true) {
@@ -53,7 +71,9 @@ pub fn show(owner: HWND) {
     }
     let mut editor = Editor {
         rules,
+        tags,
         compiled: None,
+        tag_existing: false,
     };
     // SAFETY: the resource and callback are ours, and editor outlives the modal dialog.
     unsafe {
@@ -67,7 +87,33 @@ pub fn show(owner: HWND) {
     }
     OPEN.set(false);
     if let Some(compiled) = editor.compiled {
-        crate::app::with(|app| app.set_tracking_rules(editor.rules, compiled));
+        let applied = crate::app::with(|app| {
+            let tags_match = app
+                .settings()
+                .tags
+                .iter()
+                .map(|tag| &tag.name)
+                .eq(&editor.tags);
+            if !tags_match
+                && editor
+                    .rules
+                    .iter()
+                    .any(|rule| matches!(rule, Rule::Tag { .. }))
+            {
+                return false;
+            }
+            app.set_tracking_rules(editor.rules, compiled, editor.tag_existing);
+            true
+        });
+        if applied == Some(false) {
+            message(
+                Some(owner),
+                "Tags changed while the editor was open. Reopen Tracking Rules to try again.",
+                MB_ICONWARNING | MB_OK,
+            );
+        } else if applied == Some(true) && editor.tag_existing {
+            crate::stats::data_changed();
+        }
     }
 }
 
@@ -92,6 +138,14 @@ fn kind(rule: &Rule) -> usize {
             field: Field::Title,
             ..
         } => 2,
+        Rule::Tag {
+            mode: TagMatch::Substring,
+            ..
+        } => 3,
+        Rule::Tag {
+            mode: TagMatch::Regex,
+            ..
+        } => 4,
     }
 }
 
@@ -101,11 +155,11 @@ fn parts(rule: &Rule) -> (&str, &str) {
             pattern,
             replacement,
         } => (pattern, replacement),
-        Rule::Exclude { pattern, .. } => (pattern, ""),
+        Rule::Exclude { pattern, .. } | Rule::Tag { pattern, .. } => (pattern, ""),
     }
 }
 
-fn refresh(dialog: HWND, rules: &[Rule], index: Option<usize>) {
+fn refresh(dialog: HWND, rules: &[Rule], tags: &[String], index: Option<usize>) {
     let list = control(dialog, RULES_LIST);
     send(list, LB_RESETCONTENT, 0, 0);
     for rule in rules {
@@ -114,6 +168,10 @@ fn refresh(dialog: HWND, rules: &[Rule], index: Option<usize>) {
         let row = match rule {
             Rule::Rewrite { .. } => format!("{label}: {pattern} -> {replacement}"),
             Rule::Exclude { .. } => format!("{label}: {pattern}"),
+            Rule::Tag { slot, .. } => {
+                let name = tags.get(*slot).map_or("Missing tag", String::as_str);
+                format!("{label}: {pattern} -> {name}")
+            }
         };
         let wide = HSTRING::from(row);
         // LB_ADDSTRING copies the text during this call.
@@ -134,6 +192,7 @@ extern "system" fn list_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         refresh(
             dialog,
             &editor.rules,
+            &editor.tags,
             (!editor.rules.is_empty()).then_some(0),
         );
         theme::attach(dialog);
@@ -157,6 +216,8 @@ extern "system" fn list_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 // SAFETY: the editor is live and this is its dialog.
                 unsafe {
                     (*editor).compiled = Some(compiled);
+                    (*editor).tag_existing =
+                        IsDlgButtonChecked(dialog, TAG_EXISTING) == BST_CHECKED.0;
                     let _ = EndDialog(dialog, 1);
                 }
             }
@@ -185,22 +246,28 @@ extern "system" fn list_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 replacement: String::new(),
             }
         };
-        if let Some(rule) = edit_rule(dialog, initial) {
+        // SAFETY: take a copy before the child dialog pumps messages.
+        let tags = unsafe { (*editor).tags.clone() };
+        if let Some(rule) = edit_rule(dialog, initial, tags) {
+            if matches!(rule, Rule::Tag { .. }) {
+                // SAFETY: this is the checkbox in the outer dialog.
+                let _ = unsafe { CheckDlgButton(dialog, TAG_EXISTING, BST_CHECKED) };
+            }
             // SAFETY: the child dialog is closed and the editor is still live.
-            let rules = unsafe { &mut (*editor).rules };
+            let (rules, tags) = unsafe { (&mut (*editor).rules, &(*editor).tags) };
             if let Some(i) = index.filter(|&i| id == EDIT && i < rules.len()) {
                 rules[i] = rule;
-                refresh(dialog, rules, Some(i));
+                refresh(dialog, rules, tags, Some(i));
             } else if id == ADD {
                 rules.push(rule);
-                refresh(dialog, rules, Some(rules.len() - 1));
+                refresh(dialog, rules, tags, Some(rules.len() - 1));
             }
         }
         return 1;
     }
     let Some(i) = index else { return 0 };
     // SAFETY: the Editor is live, and no modal dialog is opened while borrowing its rules.
-    let rules = unsafe { &mut (*editor).rules };
+    let (rules, tags) = unsafe { (&mut (*editor).rules, &(*editor).tags) };
     if i >= rules.len() {
         return 0;
     }
@@ -208,7 +275,7 @@ extern "system" fn list_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         REMOVE => {
             rules.remove(i);
             if rules.is_empty() {
-                refresh(dialog, rules, None);
+                refresh(dialog, rules, tags, None);
                 return 1;
             }
             i.min(rules.len() - 1)
@@ -223,18 +290,20 @@ extern "system" fn list_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         _ => return 0,
     };
-    refresh(dialog, rules, Some(next));
+    refresh(dialog, rules, tags, Some(next));
     1
 }
 
 struct RuleEditor {
     initial: Rule,
+    tags: Vec<String>,
     accepted: Option<Rule>,
 }
 
-fn edit_rule(owner: HWND, initial: Rule) -> Option<Rule> {
+fn edit_rule(owner: HWND, initial: Rule, tags: Vec<String>) -> Option<Rule> {
     let mut editor = RuleEditor {
         initial,
+        tags,
         accepted: None,
     };
     // SAFETY: the resource and callback are ours, and editor outlives the modal dialog.
@@ -266,12 +335,17 @@ fn update_fields(dialog: HWND) {
     let selected = combo_selected(control(dialog, KIND));
     let sample_label = if selected == Some(1) {
         "&Program name"
+    } else if matches!(selected, Some(3 | 4)) {
+        "Sam&ple node name"
     } else {
         "Sam&ple title"
     };
     set_text(dialog, SAMPLE_LABEL, sample_label);
     // SAFETY: this edit box is a child of the dialog.
-    let _ = unsafe { EnableWindow(control(dialog, REPLACEMENT), selected == Some(0)) };
+    unsafe {
+        let _ = EnableWindow(control(dialog, REPLACEMENT), selected == Some(0));
+        let _ = EnableWindow(control(dialog, TARGET_TAG), matches!(selected, Some(3 | 4)));
+    }
 }
 
 extern "system" fn rule_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
@@ -286,6 +360,16 @@ extern "system" fn rule_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             combo_add(combo, label);
         }
         combo_select(combo, kind(&editor.initial));
+        let target = control(dialog, TARGET_TAG);
+        combo_add(target, "Choose a tag");
+        for tag in editor.tags.iter().skip(1) {
+            combo_add(target, tag);
+        }
+        let slot = match editor.initial {
+            Rule::Tag { slot, .. } => slot,
+            _ => 0,
+        };
+        combo_select(target, slot);
         for id in [PATTERN, REPLACEMENT, SAMPLE] {
             send(control(dialog, id), EM_SETLIMITTEXT, MAX_INPUT, 0);
         }
@@ -323,6 +407,15 @@ extern "system" fn rule_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             field: Field::Title,
             pattern,
         },
+        3 | 4 => Rule::Tag {
+            mode: if selected == 3 {
+                TagMatch::Substring
+            } else {
+                TagMatch::Regex
+            },
+            pattern,
+            slot: combo_selected(control(dialog, TARGET_TAG)).unwrap_or(0),
+        },
         _ => Rule::Rewrite {
             pattern,
             replacement: text(dialog, REPLACEMENT),
@@ -335,8 +428,19 @@ extern "system" fn rule_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             return 1;
         }
     };
+    // SAFETY: stored at initialization and live until the modal call returns.
+    let editor = unsafe { GetWindowLongPtrW(dialog, GWLP_USERDATA) as *mut RuleEditor };
     if id == TEST {
         let sample = text(dialog, SAMPLE);
+        if matches!(selected, 3 | 4) {
+            // SAFETY: the editor still owns its tag names.
+            let tags = unsafe { &(*editor).tags };
+            let label = compiled
+                .tag_for_name(&sample, tags.len())
+                .map_or("No matching tag", |i| tags[i].as_str());
+            set_text(dialog, RESULT, label);
+            return 1;
+        }
         let result = if selected == 1 {
             compiled.title(&sample, "")
         } else {
@@ -352,7 +456,6 @@ extern "system" fn rule_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         // SAFETY: the editor pointer was stored at initialization, and is live until
         // this modal call returns.
         unsafe {
-            let editor = GetWindowLongPtrW(dialog, GWLP_USERDATA) as *mut RuleEditor;
             (*editor).accepted = Some(rule);
             let _ = EndDialog(dialog, 1);
         }

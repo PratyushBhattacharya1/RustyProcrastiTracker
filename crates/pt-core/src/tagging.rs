@@ -44,6 +44,16 @@ impl Database {
             return false;
         }
         self.settings.tags.remove(index);
+        self.settings.rules.retain_mut(|rule| {
+            if let crate::rules::Rule::Tag { slot, .. } = rule {
+                match (*slot).cmp(&index) {
+                    std::cmp::Ordering::Less => {}
+                    std::cmp::Ordering::Equal => return false,
+                    std::cmp::Ordering::Greater => *slot -= 1,
+                }
+            }
+            true
+        });
         self.tree.remap_tags(|tag| match tag.cmp(&index) {
             std::cmp::Ordering::Less => tag,
             std::cmp::Ordering::Equal => 0,

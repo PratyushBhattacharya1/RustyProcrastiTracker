@@ -159,6 +159,13 @@ try {
     [Ui]::Text((Find-Control $rule 1067), '^PT UI exclude .*$')
     [Ui]::Post($rule, [Ui]::Command, 1, [IntPtr]::Zero)
     Close-Wait $rule
+    [Ui]::Post($editor, [Ui]::Command, 1061, [IntPtr]::Zero)
+    $rule = Find-Window '#32770' 'Edit Tracking Rule'
+    Select-Combo $rule 1066 4
+    Select-Combo $rule 1073 1
+    [Ui]::Text((Find-Control $rule 1067), '^PT UI (sample|grouped) ')
+    [Ui]::Post($rule, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $rule
     [Ui]::Post($editor, [Ui]::Command, 1, [IntPtr]::Zero)
     Close-Wait $editor
     $sample = [Windows.Forms.Form]::new()
