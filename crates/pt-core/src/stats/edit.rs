@@ -5,7 +5,7 @@
 use crate::{Date, NodeId, Tree};
 
 /// Gives each node `tag`. Returns whether any node changed.
-pub fn apply_tag(tree: &mut Tree, nodes: &[NodeId], tag: u8) -> bool {
+pub fn apply_tag(tree: &mut Tree, nodes: &[NodeId], tag: usize) -> bool {
     let mut changed = false;
     for &id in nodes {
         if tree.node(id).tag() != tag {

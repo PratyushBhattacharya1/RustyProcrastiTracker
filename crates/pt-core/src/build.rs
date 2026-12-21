@@ -108,7 +108,7 @@ impl TreeBuilder {
     }
 
     /// Sets the root's tag and hidden flag.
-    pub fn root_flags(&mut self, tag: u8, hidden: bool) {
+    pub fn root_flags(&mut self, tag: usize, hidden: bool) {
         let root = self.tree.nodes[0].as_mut().expect("the root is there");
         root.tag = tag;
         root.hidden = hidden;
@@ -117,7 +117,7 @@ impl TreeBuilder {
     /// Adds a node. A `parent` of `None`, or one that never shows up, makes it an
     /// orphan, which ends up below the root. A key above [`MAX_KEY`] still links the
     /// node to its children and day records, but the node gets a new one.
-    pub fn node(&mut self, key: u32, parent: Option<u32>, name: &str, tag: u8, hidden: bool) {
+    pub fn node(&mut self, key: u32, parent: Option<u32>, name: &str, tag: usize, hidden: bool) {
         if self.keys.contains_key(&key) {
             self.report.duplicate_keys += 1;
             return;

@@ -66,6 +66,13 @@ def main():
             rows = db.execute("SELECT path, active_seconds FROM day_records").fetchall()
             if rows != [("UI fixture СЕБЕ", 600)]:
                 raise SystemExit("SQLite export did not contain exactly the filtered 600 seconds")
+            tag = db.execute(
+                "SELECT tags.name FROM day_records JOIN nodes ON nodes.id = day_records.node "
+                "JOIN tags ON tags.id = nodes.tag WHERE day_records.path = ?",
+                ("UI fixture СЕБЕ",),
+            ).fetchone()
+            if tag != ("UI custom tag",):
+                raise SystemExit("SQLite export did not keep the applied custom tag")
             if db.execute("PRAGMA integrity_check").fetchone() != ("ok",):
                 raise SystemExit("SQLite export is damaged")
         elif action == "merge":

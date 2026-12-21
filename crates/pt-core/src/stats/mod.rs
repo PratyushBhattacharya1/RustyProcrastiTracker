@@ -22,10 +22,10 @@ use std::fmt::Write as _;
 
 use caseless::{Caseless, default_case_fold_str};
 
-use crate::{Date, Day, MAX_TAGS, NodeId, Tree};
+use crate::{Date, Day, NodeId, Tree};
 
-/// Seconds per tag, indexed by tag number.
-pub type TagSeconds = [u64; MAX_TAGS];
+/// Seconds per tag, storing only tags with time.
+pub type TagSeconds = BTreeMap<usize, u64>;
 
 /// What a node holds within the range: its own day records and everything below it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,7 +49,7 @@ pub struct Filter {
     pub first: Date,
     pub last: Date,
     /// Only nodes with this tag, going by [`Tree::effective_tag`].
-    pub tag: Option<u8>,
+    pub tag: Option<usize>,
     /// Only nodes whose name, or an ancestor's, contains this after Unicode case folding.
     pub text: String,
 }
@@ -58,7 +58,7 @@ pub struct Filter {
 #[derive(Clone, Copy, Debug)]
 enum TagMix {
     Nothing,
-    One(u8),
+    One(usize),
     /// Index into [`Accumulation::mixes`].
     Many(u32),
 }
@@ -81,15 +81,18 @@ impl Accumulation {
         self.totals.get(id.index()).map_or(0, |t| t.seconds)
     }
 
-    /// The node's seconds split by tag.
-    pub fn tags(&self, id: NodeId) -> TagSeconds {
-        let mut split = [0; MAX_TAGS];
-        match self.mix.get(id.index()) {
-            Some(&TagMix::One(tag)) => split[usize::from(tag)] = self.seconds(id),
-            Some(&TagMix::Many(i)) => split = self.mixes[i as usize],
-            Some(TagMix::Nothing) | None => {}
-        }
-        split
+    /// The node's nonzero tag totals, in tag order.
+    pub fn tags(&self, id: NodeId) -> impl Iterator<Item = (usize, u64)> + '_ {
+        let (one, many) = match self.mix.get(id.index()) {
+            Some(&TagMix::One(tag)) => (Some((tag, self.seconds(id))), None),
+            Some(&TagMix::Many(i)) => (None, Some(&self.mixes[i as usize])),
+            Some(TagMix::Nothing) | None => (None, None),
+        };
+        one.into_iter().chain(
+            many.into_iter()
+                .flatten()
+                .map(|(&tag, &seconds)| (tag, seconds)),
+        )
     }
 
     /// Seconds per tag on each day in range that has any time counted.
@@ -107,33 +110,35 @@ impl Accumulation {
             (_, TagMix::Nothing) => return,
             (TagMix::Nothing, TagMix::One(tag)) => TagMix::One(tag),
             (TagMix::One(a), TagMix::One(b)) if a == b => TagMix::One(a),
-            (TagMix::Many(i), _) => {
-                let add = self.child_split(child);
-                for (to, from) in self.mixes[i as usize].iter_mut().zip(add) {
-                    *to += from;
+            (TagMix::Many(i), TagMix::One(tag)) => {
+                *self.mixes[i as usize].entry(tag).or_default() += child_seconds;
+                return;
+            }
+            (TagMix::Many(to), TagMix::Many(from)) => {
+                // Each mixed node owns its own map.
+                let [to, from] = self
+                    .mixes
+                    .get_disjoint_mut([to as usize, from as usize])
+                    .expect("different nodes have distinct tag totals");
+                for (&tag, &seconds) in from.iter() {
+                    *to.entry(tag).or_default() += seconds;
                 }
                 return;
             }
-            (mine, _) => {
-                let mut split = self.child_split(child);
+            (mine, theirs) => {
+                let mut split = match theirs {
+                    TagMix::One(tag) => BTreeMap::from([(tag, child_seconds)]),
+                    TagMix::Many(i) => self.mixes[i as usize].clone(),
+                    TagMix::Nothing => unreachable!(),
+                };
                 if let TagMix::One(tag) = mine {
-                    split[usize::from(tag)] += parent_seconds;
+                    *split.entry(tag).or_default() += parent_seconds;
                 }
                 self.mixes.push(split);
                 TagMix::Many(u32::try_from(self.mixes.len() - 1).expect("fewer than 2^32 nodes"))
             }
         };
         self.mix[parent] = new;
-    }
-
-    fn child_split(&self, child: usize) -> TagSeconds {
-        let mut split = [0; MAX_TAGS];
-        match self.mix[child] {
-            TagMix::One(tag) => split[usize::from(tag)] = self.totals[child].seconds,
-            TagMix::Many(i) => split = self.mixes[i as usize],
-            TagMix::Nothing => {}
-        }
-        split
     }
 }
 
@@ -143,7 +148,7 @@ struct Counted {
     /// Every node, parents before their children.
     order: Vec<NodeId>,
     /// By node index: the effective tag, inherited from the nearest tagged ancestor.
-    tag: Vec<u8>,
+    tag: Vec<usize>,
     /// By node index: whether the node's own days count, going by the tag and whether
     /// its name or an ancestor's contains the text (C++ `node_is_in_filter`).
     counts: Vec<bool>,
@@ -152,7 +157,7 @@ struct Counted {
 fn counted(tree: &Tree, filter: &Filter) -> Counted {
     let bound = tree.id_bound();
     let order: Vec<NodeId> = tree.descendants(tree.root()).collect();
-    let mut tag = vec![0u8; bound];
+    let mut tag = vec![0; bound];
     let mut matches = vec![false; bound];
     let mut counts = vec![false; bound];
     let needle = default_case_fold_str(&filter.text);
@@ -217,8 +222,13 @@ pub fn accumulate(tree: &Tree, filter: &Filter) -> Accumulation {
             totals.left_clicks += u64::from(day.left_clicks);
             totals.right_clicks += u64::from(day.right_clicks);
             totals.scroll_wheel += u64::from(day.scroll_wheel);
-            acc.days.entry(day.date).or_insert([0; MAX_TAGS])[usize::from(tag[i])] +=
-                u64::from(day.active_seconds);
+            if day.active_seconds > 0 {
+                *acc.days
+                    .entry(day.date)
+                    .or_default()
+                    .entry(tag[i])
+                    .or_default() += u64::from(day.active_seconds);
+            }
         }
         if node.children().len() <= 1 {
             totals.start = days.last().map(|d| (d.date, d.first_minute));
@@ -248,7 +258,6 @@ pub fn accumulate(tree: &Tree, filter: &Filter) -> Accumulation {
         }
         acc.add_mix(p, before, c);
     }
-    acc.days.retain(|_, tags| tags.iter().any(|&s| s > 0));
     acc
 }
 
@@ -575,7 +584,7 @@ mod tests {
         assert_eq!(acc.seconds(idle), 0);
         assert_eq!(acc.seconds(tree.root()), 7700);
         let only = acc.days().get(&date("2026-12-02")).unwrap();
-        assert_eq!((only[3], only[0]), (500, 7200));
+        assert_eq!((only[&3], only[&0]), (500, 7200));
         assert_eq!(acc.days().len(), 1);
     }
 
@@ -660,21 +669,20 @@ mod tests {
         let (mut tree, [chrome, pr, news, _, _, _]) = sample();
         tree.set_tag(news, 5);
         let acc = accumulate(&tree, &everything());
-        let split = acc.tags(chrome);
+        let split: TagSeconds = acc.tags(chrome).collect();
         assert_eq!(
-            (split[3], split[5], split.iter().sum::<u64>()),
+            (split[&3], split[&5], split.values().sum::<u64>()),
             (4000, 500, 4500)
         );
-        assert_eq!(acc.tags(pr)[3], 4000);
-        let root = acc.tags(tree.root());
-        assert_eq!((root[0], root[3], root[5]), (7250, 4000, 500));
+        assert_eq!(acc.tags(pr).collect::<Vec<_>>(), [(3, 4000)]);
+        let root: TagSeconds = acc.tags(tree.root()).collect();
+        assert_eq!((root[&0], root[&3], root[&5]), (7250, 4000, 500));
         // A node whose time all comes from a child with another tag shows that tag.
         let github = tree.find_path(&["chrome", "github.com"]).unwrap();
         tree.set_tag(github, 0);
         tree.set_tag(pr, 7);
         let acc = accumulate(&tree, &everything());
-        assert_eq!(acc.tags(github)[7], 4000);
-        assert_eq!(acc.tags(github)[3], 0);
+        assert_eq!(acc.tags(github).collect::<Vec<_>>(), [(7, 4000)]);
     }
 
     #[test]

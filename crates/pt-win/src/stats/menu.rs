@@ -168,7 +168,13 @@ pub(super) fn apply_tag() {
     let Some(tag) = with(|s| list_focused(s.tags)).flatten() else {
         return;
     };
-    edit_selection(|tree, nodes| edit::apply_tag(tree, nodes, tag as u8));
+    apply_tag_index(tag);
+}
+
+pub(super) fn apply_tag_index(tag: usize) {
+    if app::with(|app| tag < app.settings().tags.len()) == Some(true) {
+        edit_selection(|tree, nodes| edit::apply_tag(tree, nodes, tag));
+    }
 }
 
 fn scale_selection(dialog: HWND) {

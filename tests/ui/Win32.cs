@@ -182,6 +182,19 @@ public static class Ui
         return matches;
     }
 
+    public static bool SelectTreeRow(IntPtr window, string name)
+    {
+        var tree = Accessible(window);
+        foreach (object child in Children(tree)) {
+            if (child is int && tree.get_accName(child).EndsWith(" - " + name, StringComparison.Ordinal)) {
+                tree.accSelect(3, child); // Take focus and selection.
+                return true;
+            }
+        }
+        return false;
+    }
+
+
     public static void ClickTab(IntPtr window, string label)
     {
         var tabs = Accessible(window);

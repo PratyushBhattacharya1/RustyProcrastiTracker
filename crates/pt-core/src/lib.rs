@@ -19,13 +19,14 @@ mod day;
 mod settings;
 pub mod split;
 pub mod stats;
+mod tagging;
 pub mod track;
 mod tree;
 
 pub use build::{BuildReport, MAX_KEY, TreeBuilder};
 pub use date::Date;
 pub use day::Day;
-pub use settings::{MAX_TAGS, Rgb, SETTING_NAMES, SETTING_RANGES, Settings, Tag};
+pub use settings::{Rgb, SETTING_NAMES, SETTING_RANGES, Settings, Tag};
 pub use tree::{Changes, CullStats, Descendants, MergeError, Node, NodeId, Shape, Tree};
 
 /// Everything the app keeps: the settings and the tree.

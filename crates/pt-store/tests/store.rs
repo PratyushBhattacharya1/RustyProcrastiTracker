@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use pt_core::{Database, Date, Day, Settings, Tree};
+use pt_core::{Database, Date, Day, Rgb, Settings, Tree};
 use pt_gen::{Preset, generate};
 use pt_legacy::compare::{CompareOptions, compare};
 use pt_legacy::{DayStamp, cull};
@@ -480,13 +480,97 @@ fn decoding_keeps_utf8_and_reads_stray_bytes_as_windows_1252() {
 }
 
 #[test]
+fn upgrades_version_one_without_losing_tag_assignments() {
+    let dir = TempDir::new("v1-tags");
+    let path = dir.path(DB_FILE);
+    let mut db = Database::default();
+    let node = db.tree.insert_path(&["sample"]);
+    db.tree.set_tag(node, 14);
+    db.tree.add_day(node, sample("2021-01-02", 500));
+    db.settings.tags[14].name = "Existing tag".into();
+    let store = Store::create(&path, &mut db).unwrap();
+    // V1 had the same tables and required fifteen slots on read.
+    let conn = store.connection();
+    conn.execute("DELETE FROM tags WHERE id = 3", []).unwrap();
+    conn.pragma_update(None, "user_version", 1).unwrap();
+    drop(store);
+
+    let from_read_only = read_database(&path).unwrap();
+    assert_eq!(from_read_only.settings.tags, db.settings.tags);
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let version: i64 = raw
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+    drop(raw);
+
+    let mut store = Store::open(&path).unwrap();
+    let version: i64 = store
+        .connection()
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
+    let (loaded, report) = store.load().unwrap();
+    assert!(report.is_clean());
+    assert_eq!(loaded.settings.tags, db.settings.tags);
+    let node = loaded.tree.find_path(&["sample"]).unwrap();
+    assert_eq!(loaded.tree.node(node).tag(), 14);
+    assert_eq!(loaded.tree.node(node).days()[0].active_seconds, 500);
+}
+
+#[test]
+fn saves_added_and_removed_tag_slots_atomically() {
+    let dir = TempDir::new("dynamic-tags");
+    let path = dir.path(DB_FILE);
+    let mut db = Database::default();
+    let node = db.tree.insert_path(&["sample"]);
+    let mut store = Store::create(&path, &mut db).unwrap();
+    for i in 0..300 {
+        db.add_tag(&format!("Project {i}"), Rgb::new(10, 20, 30))
+            .unwrap();
+    }
+    let tag = db.settings.tags.len() - 1;
+    db.tree.set_tag(node, tag);
+    db.tree.add_day(node, sample("2021-01-02", 500));
+    store.save(&mut db).unwrap();
+    let stats = reload(&path);
+    assert_eq!(stats.settings.tags[tag].name, "Project 299");
+    assert_eq!(
+        stats
+            .tree
+            .node(stats.tree.find_path(&["sample"]).unwrap())
+            .tag(),
+        tag
+    );
+    db.remove_tag(1);
+    assert!(db.rename_tag(tag - 1, "Final project"));
+    store.save(&mut db).unwrap();
+    drop(store);
+    let final_db = reload(&path);
+    assert_eq!(final_db.settings.tags.len(), tag);
+    assert_eq!(final_db.settings.tags[tag - 1].name, "Final project");
+    assert_eq!(
+        final_db
+            .tree
+            .node(final_db.tree.find_path(&["sample"]).unwrap())
+            .tag(),
+        tag - 1
+    );
+}
+
+#[test]
 fn export_skips_what_the_format_cannot_hold() {
     let mut db = Database::default();
     let n = db.tree.insert_path(&["old"]);
     db.tree.add_day(n, sample("1999-12-31", 500));
     db.tree.add_day(n, sample("2000-01-01", 500));
     db.settings.tags[0].name = "a tag name that is far too long for the old format".into();
+    let extra = db.add_tag("Too many tags", Rgb::new(2, 3, 4)).unwrap();
+    db.tree.set_tag(n, extra);
     let (legacy, report) = export_legacy(&db);
+    assert_eq!(report.skipped_tags, ["Too many tags"]);
+    assert_eq!(legacy.tags.len(), pt_legacy::MAX_TAGS);
+    assert_eq!(legacy.root.children[0].tag, 0);
     assert_eq!(report.skipped_days, 1);
     assert_eq!(report.shortened_tag_names, 1);
     assert_eq!(legacy.root.children[0].days.len(), 1);

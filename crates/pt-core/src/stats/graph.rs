@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{Date, MAX_TAGS};
+use crate::Date;
 
 use super::TagSeconds;
 
@@ -85,9 +85,11 @@ impl Bar {
 
     /// Its tags, most time first, leaving out the ones without any.
     pub fn tags_by_time(&self) -> Vec<(usize, u64)> {
-        let mut tags: Vec<(usize, u64)> = (0..MAX_TAGS)
-            .map(|t| (t, self.tags[t]))
-            .filter(|&(_, s)| s > 0)
+        let mut tags: Vec<(usize, u64)> = self
+            .tags
+            .iter()
+            .map(|(&tag, &seconds)| (tag, seconds))
+            .filter(|&(_, seconds)| seconds > 0)
             .collect();
         tags.sort_by_key(|&(_, s)| std::cmp::Reverse(s));
         tags
@@ -98,22 +100,22 @@ impl Bar {
 pub fn bars(days: &BTreeMap<Date, TagSeconds>, period: Period) -> Vec<Bar> {
     let mut bars: Vec<Bar> = Vec::new();
     for (&date, tags) in days {
-        let total: u64 = tags.iter().sum();
+        let total: u64 = tags.values().sum();
         if total == 0 {
             continue;
         }
         match bars.last_mut() {
             Some(bar) if period.start(bar.first) == period.start(date) => {
                 bar.last = date;
-                for (to, from) in bar.tags.iter_mut().zip(tags) {
-                    *to += from;
+                for (&tag, &seconds) in tags {
+                    *bar.tags.entry(tag).or_default() += seconds;
                 }
                 bar.total += total;
             }
             _ => bars.push(Bar {
                 first: date,
                 last: date,
-                tags: *tags,
+                tags: tags.clone(),
                 total,
             }),
         }
@@ -189,7 +191,7 @@ pub fn segments(
     let mut segments = Vec::new();
     let mut bottom = base;
     let mut running = 0;
-    for (tag, &seconds) in bar.tags.iter().enumerate() {
+    for (&tag, &seconds) in &bar.tags {
         running += seconds;
         // Measured off the running total, so rounding leaves no gap at the top.
         let top = (base - pixels(running)).max(0);
@@ -212,7 +214,11 @@ mod tests {
     fn days(entries: &[(&str, usize, u64)]) -> BTreeMap<Date, TagSeconds> {
         let mut days = BTreeMap::new();
         for &(on, tag, seconds) in entries {
-            days.entry(date(on)).or_insert([0; MAX_TAGS])[tag] += seconds;
+            *days
+                .entry(date(on))
+                .or_insert_with(TagSeconds::new)
+                .entry(tag)
+                .or_default() += seconds;
         }
         days
     }

@@ -79,11 +79,12 @@ In order. Each line gives the issues it closes, then what it does.
 3. **`m2/fixes`: small fixes and regression tests.** #53. The statistics substring filter
    uses Unicode case folding. The Windows UI test filters a Cyrillic title and checks the
    exports. Core tests cover the reported Quick Set dates for #62, #72, #76 and #101.
-4. **`m2/tags`: tags without limits.** #97, #111, #26, and #37's "+ button". Any number of
-   tags, added, removed, renamed and recoloured (a colour picker). Context menus on the tag
-   list and the tree. Merging matches tags by name instead of number. A `.PT` export keeps
-   15 tags and says which ones it dropped. The 15-slot arrays in `pt_core::stats` become
-   sized to the tags in use, so watch memory and speed.
+4. **`m2/tags`: tags without the legacy limit.** #97, #111, #26, and the add button from
+   #37. Add and rename tags in Statistics. The tag-list menu can pick or swap colors and
+   remove tags. The tree menu applies a tag to the selection. Merges match exact tag names
+   and keep local assignments and colors. SQLite upgrades version 1 in place. A `.PT`
+   export keeps the first 15 slots and lists the omitted tags. Statistics store totals only
+   for tags with time.
 5. **`m2/filters`: more filters.** #117 and #85. Show several tags at once, leave tags out,
    filter by program, filter the graph and day view to one node (TODO), and an option to
    leave hidden nodes out of the graph and totals.

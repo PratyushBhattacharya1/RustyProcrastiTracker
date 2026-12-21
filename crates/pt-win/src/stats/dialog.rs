@@ -2,48 +2,44 @@
 
 use std::collections::HashSet;
 
+use pt_core::Settings;
 use pt_core::stats::graph::Period;
 use pt_core::stats::{self, Filter};
-use pt_core::{MAX_TAGS, Settings};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, FillRect, GetDC, ReleaseDC,
-    SelectObject,
-};
 use windows::Win32::UI::Controls::{
-    DTN_DATETIMECHANGE, HIMAGELIST, ILC_COLOR32, ImageList_Add, ImageList_Create,
-    ImageList_Destroy, IsDlgButtonChecked, LVN_ENDLABELEDITW, LVS_NOSORTHEADER, LVS_REPORT,
-    LVS_SHAREIMAGELISTS, LVS_SINGLESEL, NM_CUSTOMDRAW, NMHDR, NMLVDISPINFOW, NMTREEVIEWW,
-    NMTVCUSTOMDRAW, NMTVGETINFOTIPW, NMTVKEYDOWN, TCN_SELCHANGE, TVE_COLLAPSE, TVN_GETINFOTIPW,
-    TVN_ITEMEXPANDEDW, TVN_KEYDOWN, TVN_SELCHANGEDW, TVS_DISABLEDRAGDROP, TVS_HASBUTTONS,
-    TVS_HASLINES, TVS_LINESATROOT, TVS_SHOWSELALWAYS, WC_LISTVIEWW, WC_TREEVIEWW,
+    DTN_DATETIMECHANGE, ImageList_Destroy, IsDlgButtonChecked, LVN_ENDLABELEDITW, LVS_NOSORTHEADER,
+    LVS_REPORT, LVS_SHAREIMAGELISTS, LVS_SINGLESEL, NM_CUSTOMDRAW, NMHDR, NMLVDISPINFOW,
+    NMTREEVIEWW, NMTVCUSTOMDRAW, NMTVGETINFOTIPW, NMTVKEYDOWN, TCN_SELCHANGE, TVE_COLLAPSE,
+    TVN_GETINFOTIPW, TVN_ITEMEXPANDEDW, TVN_KEYDOWN, TVN_SELCHANGEDW, TVS_DISABLEDRAGDROP,
+    TVS_HASBUTTONS, TVS_HASLINES, TVS_LINESATROOT, TVS_SHOWSELALWAYS, WC_LISTVIEWW, WC_TREEVIEWW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::SetWindowSubclass;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DWLP_MSGRESULT, EndDialog, GW_CHILD, GW_HWNDNEXT, GetDlgItem, GetDlgItemTextW,
-    GetWindow, HMENU, IDCANCEL, MF_POPUP, MF_SEPARATOR, SM_CXVSCROLL, SW_HIDE, SW_SHOW,
-    SetWindowLongPtrW, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_LONG_PTR_INDEX,
-    WINDOW_STYLE, WM_APP, WM_COMMAND, WM_DESTROY, WM_EXITMENULOOP, WM_HSCROLL, WM_INITDIALOG,
-    WM_MENUSELECT, WM_SIZE, WM_SIZING, WS_CHILD, WS_EX_CLIENTEDGE, WS_HSCROLL, WS_TABSTOP,
+    GetWindow, HMENU, IDCANCEL, MF_POPUP, MF_SEPARATOR, PostMessageW, SM_CXVSCROLL, SW_HIDE,
+    SW_SHOW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_LONG_PTR_INDEX,
+    WINDOW_STYLE, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_EXITMENULOOP, WM_HSCROLL,
+    WM_INITDIALOG, WM_MENUSELECT, WM_SIZE, WM_SIZING, WS_CHILD, WS_EX_CLIENTEDGE, WS_HSCROLL,
+    WS_TABSTOP,
 };
 use windows::core::{HSTRING, PCWSTR};
 
 use crate::app;
 use crate::controls::{
     Brush, client_rect, combo_add, combo_item_height, combo_select, combo_selected, copy_font,
-    date_get, date_set, list_add_column, list_edit_label, list_focused, list_insert,
-    list_set_column_width, list_set_images, list_set_text, move_window, slider_pos, slider_set,
-    tab_insert, tab_selected, tab_strip_height, window_rect,
+    date_get, date_set, list_add_column, list_focused, list_insert, list_set_column_width,
+    list_set_images, move_window, slider_pos, slider_set, tab_insert, tab_selected,
+    tab_strip_height, window_rect,
 };
 use crate::dialogs::{self, leading_number};
 use crate::theme;
-use crate::util::{from_wide, instance, local_now, truncate_utf8};
+use crate::util::{from_wide, instance, local_now};
 
 use super::{
     EXPANDED, MAIN, OPEN, PERIOD, SETTING_SELECTION, START, STATS, Stats, WM_DATA_CHANGED,
-    WM_REPAINT_TREES, dpi_scale, invalidate, menu, retry_if_busy, time_view, tree, with,
+    WM_REPAINT_TREES, dpi_scale, invalidate, menu, retry_if_busy, tags, time_view, tree, with,
 };
 
 pub(super) const IDD_STATS: u16 = 107;
@@ -54,7 +50,7 @@ const IDC_MIN_FILTER: i32 = 1016;
 const IDC_START: i32 = 1017;
 const IDC_END: i32 = 1018;
 const IDC_TEXT_FILTER: i32 = 1019;
-const IDC_TAG_FILTER: i32 = 1026;
+pub(super) const IDC_TAG_FILTER: i32 = 1026;
 const IDC_APPLY_TAG: i32 = 1035;
 const IDC_TAGS: i32 = 1036;
 const IDC_PERIOD_LABEL: i32 = 1037;
@@ -65,23 +61,21 @@ const IDC_PERIOD_TREE: i32 = 1043;
 const IDC_PERIOD: i32 = 1044;
 const IDC_NORMALIZED: i32 = 1045;
 const IDC_TAG_TIMES: i32 = 1046;
+const IDC_ADD_TAG: i32 = 1049;
 
 /// Notification codes of `WM_COMMAND`.
 const BN_CLICKED: u16 = 0;
 const CBN_SELENDOK: u16 = 9;
 const EN_CHANGE: u16 = 0x0300;
 
-/// Posted to the dialog when the tag whose index is in `wparam` got renamed while the
-/// state was busy, so the tag lists still show its old name.
-const WM_SHOW_TAG_NAME: u32 = WM_APP + 3;
+/// Refresh the tag lists after the native label editor has handled its notification.
+const WM_TAGS_CHANGED: u32 = WM_APP + 3;
 
 /// Pixels, at 96 dots per inch, between controls.
 const MARGIN: i32 = 6;
 /// The window's smallest size.
 const MIN_WIDTH: i32 = 400;
 const MIN_HEIGHT: i32 = 300;
-/// The longest tag name the `.PT` format holds, in bytes.
-const MAX_TAG_NAME: usize = 31;
 
 /// `WM_NOTIFY`, which the windows crate keeps with the common controls.
 const WM_NOTIFY_ID: u32 = 0x004E;
@@ -98,6 +92,7 @@ pub(super) extern "system" fn dialog_proc(
             1
         }
         WM_COMMAND => isize::from(command(dialog, wparam.0 as u16, (wparam.0 >> 16) as u16)),
+        WM_CONTEXTMENU => isize::from(tags::context(dialog, HWND(wparam.0 as *mut _), lparam)),
         WM_NOTIFY_ID => {
             // SAFETY: a WM_NOTIFY's lparam points to a header at the start of the
             // control's notification structure.
@@ -143,16 +138,16 @@ pub(super) extern "system" fn dialog_proc(
             });
             1
         }
-        WM_DATA_CHANGED => {
-            retry_if_busy(dialog, WM_DATA_CHANGED, WPARAM(0), with(Stats::render));
-            1
-        }
-        WM_SHOW_TAG_NAME => {
-            let index = wparam.0;
-            let name = app::with(|app| app.settings().tags.get(index).map(|t| t.name.clone()));
-            if let Some(Some(name)) = name {
-                with(|s| s.show_tag_name(index, &name));
-            }
+        WM_DATA_CHANGED | WM_TAGS_CHANGED => {
+            retry_if_busy(
+                dialog,
+                message,
+                WPARAM(0),
+                with(|s| {
+                    s.sync_tags(None);
+                    s.render();
+                }),
+            );
             1
         }
         WM_DESTROY => {
@@ -271,10 +266,16 @@ fn init(dialog: HWND) {
     copy_font(dialog, tag_times);
 
     let tags = dlg_item(dialog, IDC_TAGS);
-    let images = tag_images(dialog, &settings);
+    list_add_column(
+        tags,
+        0,
+        "Tag",
+        client_rect(tags).right - dpi_scale(dialog, 18),
+    );
+    let images = tags::tag_images(dialog, &settings.tags);
     list_set_images(tags, images);
     list_set_images(tag_times, images);
-    for (i, tag) in settings.tags.iter().enumerate().take(MAX_TAGS) {
+    for (i, tag) in settings.tags.iter().enumerate() {
         list_insert(tags, i, &tag.name, i as i32);
     }
     let slider = dlg_item(dialog, IDC_SLIDER);
@@ -318,11 +319,7 @@ fn init(dialog: HWND) {
         end_picker,
         tip,
         images,
-        tag_brushes: settings
-            .tags
-            .iter()
-            .map(|t| Brush::solid(t.color.to_colorref()))
-            .collect(),
+        tag_catalog: settings.tags,
         white: Brush::solid(0xFF_FFFF),
         grey: Brush::solid(0xB9_9D7F),
         selected_brush: Brush::solid(0xE8_E8E8),
@@ -353,36 +350,6 @@ fn init(dialog: HWND) {
         s.update_scroll();
         s.scroll_to(i32::MAX);
     });
-}
-
-/// A square of each tag's colour, for the tag lists.
-fn tag_images(dialog: HWND, settings: &Settings) -> HIMAGELIST {
-    let size = dpi_scale(dialog, 16);
-    // SAFETY: every GDI object made here is selected out and deleted again before
-    // returning, except the image list, which the window keeps.
-    unsafe {
-        let images = ImageList_Create(size, size, ILC_COLOR32, MAX_TAGS as i32, 0);
-        let screen = GetDC(None);
-        let dc = CreateCompatibleDC(Some(screen));
-        for tag in settings.tags.iter().take(MAX_TAGS) {
-            let bitmap = CreateCompatibleBitmap(screen, size, size);
-            let old = SelectObject(dc, bitmap.into());
-            let brush = Brush::solid(tag.color.to_colorref());
-            let r = RECT {
-                left: 0,
-                top: 0,
-                right: size,
-                bottom: size,
-            };
-            FillRect(dc, &r, brush.0);
-            SelectObject(dc, old);
-            ImageList_Add(images, bitmap, None);
-            let _ = DeleteObject(bitmap.into());
-        }
-        let _ = DeleteDC(dc);
-        ReleaseDC(None, screen);
-        images
-    }
 }
 
 /// A command from a control or the Edit menu. Returns whether it was handled.
@@ -432,19 +399,12 @@ fn command(dialog: HWND, id: u16, code: u16) -> bool {
                 };
                 // SAFETY: a control of this dialog.
                 let checked = unsafe { IsDlgButtonChecked(s.dialog, IDC_TAG_FILTER) } == 1;
-                s.filter.tag = checked.then_some(tag as u8);
+                s.filter.tag = checked.then_some(tag);
                 s.render();
             });
         }
-        _ if id_i32 == IDC_RENAME_TAG && code == BN_CLICKED => {
-            with(|s| {
-                if let Some(tag) = list_focused(s.tags) {
-                    // SAFETY: a control of this dialog.
-                    let _ = unsafe { SetFocus(Some(s.tags)) };
-                    list_edit_label(s.tags, tag);
-                }
-            });
-        }
+        _ if id_i32 == IDC_RENAME_TAG && code == BN_CLICKED => tags::rename_focused(),
+        _ if id_i32 == IDC_ADD_TAG && code == BN_CLICKED => tags::add(dialog),
         _ if id_i32 == IDC_APPLY_TAG && code == BN_CLICKED => menu::apply_tag(),
         _ => return menu::command(dialog, id),
     }
@@ -588,20 +548,10 @@ unsafe fn notify(dialog: HWND, lparam: LPARAM) -> isize {
     }
 }
 
-/// Renames a tag once its label edit ended. The notification asks the list to keep its
-/// old label, which is right if the name got cut short, so the name that was kept goes
-/// in by hand. The edit ends wherever the focus moves, which can be while the state is
-/// busy with another message, and then that has to wait until it isn't.
-fn rename_tag(dialog: HWND, index: usize, mut name: String) {
-    truncate_utf8(&mut name, MAX_TAG_NAME);
-    let renamed = app::with(|app| app.rename_tag(index, name.clone()));
-    if renamed == Some(true) {
-        retry_if_busy(
-            dialog,
-            WM_SHOW_TAG_NAME,
-            WPARAM(index),
-            with(|s| s.show_tag_name(index, &name)),
-        );
+fn rename_tag(dialog: HWND, index: usize, name: String) {
+    if app::with(|app| app.db_mut().rename_tag(index, &name)) == Some(true) {
+        // SAFETY: post to our dialog after the list view closes its label editor.
+        let _ = unsafe { PostMessageW(Some(dialog), WM_TAGS_CHANGED, WPARAM(0), LPARAM(0)) };
     }
 }
 
@@ -740,11 +690,5 @@ impl Stats {
         date_set(self.start_picker, first);
         date_set(self.end_picker, last);
         self.render();
-    }
-
-    /// Puts a tag's new name in the tag list, and in the one beside the graph.
-    fn show_tag_name(&self, index: usize, name: &str) {
-        list_set_text(self.tags, index, 0, name, Some(index as i32));
-        self.show_selected_period();
     }
 }
