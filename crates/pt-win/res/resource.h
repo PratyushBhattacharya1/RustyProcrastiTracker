@@ -10,6 +10,7 @@
 #define IDD_PROPPAGE_MEDIUM             106
 #define IDI_PROCRASTITRACKER            107
 #define IDD_PROPPAGE_LARGE              107
+#define IDD_INPUTBOX                    108
 #define IDR_MAINFRAME                   128
 #define IDR_RT_MANIFEST1                129
 #define IDB_BITMAP1                     131
@@ -66,6 +67,8 @@
 #define IDC_COMBO2                      1044
 #define IDC_CHECK_NORMALIZED            1045
 #define IDC_LIST_TAGTIME                1046
+#define IDC_INPUT_PROMPT                1047
+#define IDC_INPUT_TEXT                  1048
 #define IDC_STATIC                      -1
 
 // Next default values for new objects

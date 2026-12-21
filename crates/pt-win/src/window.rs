@@ -23,8 +23,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::app::{self, App};
-use crate::dialogs;
 use crate::util::{instance, resource};
+use crate::{dialogs, stats};
 
 /// The tray icon's notifications.
 pub const WM_TRAY: u32 = WM_USER + 1;
@@ -254,8 +254,7 @@ extern "system" fn window_proc(
 /// Runs a menu command; false for commands it doesn't know.
 fn command(window: HWND, id: u16) -> bool {
     match id {
-        // The statistics window comes in the next part of the port.
-        CMD_STATS => {}
+        CMD_STATS => stats::show(window),
         CMD_SETTINGS => dialogs::settings(window),
         CMD_ABOUT => dialogs::about(window),
         CMD_EXIT => {
@@ -274,6 +273,7 @@ fn show_menu(window: HWND) {
             return;
         };
         for (id, text) in [
+            (CMD_STATS, w!("View Statistics..")),
             (CMD_SETTINGS, w!("Advanced Settings..")),
             (CMD_ABOUT, w!("About..")),
             (CMD_EXIT, w!("Exit")),

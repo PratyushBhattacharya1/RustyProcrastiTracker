@@ -27,9 +27,13 @@ mod app;
 #[cfg(windows)]
 mod controller;
 #[cfg(windows)]
+mod controls;
+#[cfg(windows)]
 mod dialogs;
 #[cfg(windows)]
 mod sampler;
+#[cfg(windows)]
+mod stats;
 #[cfg(windows)]
 mod util;
 #[cfg(windows)]

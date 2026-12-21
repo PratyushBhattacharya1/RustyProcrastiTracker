@@ -8,13 +8,13 @@ ProcrastiTracker at commit `6400c8f`, the feature-parity target for milestone 1.
 .\bench\run-benchmarks.ps1 -Exe path\to\app.exe -Label rust-m1    # any other build
 ```
 
-The Rust app keeps its database in `db.sqlite`, imports `db.PT` only the first time,
-and has no statistics window yet, so it runs with these options:
+The Rust app keeps its database in `db.sqlite` and imports `db.PT` only the first time,
+so it runs with these options:
 
 ```powershell
 cargo build --release -p pt-win
-.\bench\run-benchmarks.ps1 -Exe target\release\procrastitracker.exe -Label rust-tracker `
-    -ExtraArgs --data-file, db.sqlite, --reuse-data, --no-stats-window
+.\bench\run-benchmarks.ps1 -Exe target\release\procrastitracker.exe -Label rust-m1 `
+    -ExtraArgs --data-file, db.sqlite, --reuse-data
 ```
 
 `--reuse-data` keeps one data folder per database across runs, so the warm-up run does
