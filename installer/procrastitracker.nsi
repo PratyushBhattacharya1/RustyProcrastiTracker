@@ -1,5 +1,6 @@
-; The installer for the Rust app, from the C++ app's pt.nsi. Build it with
-; build-installer.ps1, which passes VERSION, EXE and OUTFILE.
+; The installer for the Rust app, from the C++ app's pt.nsi (upstream commit 6400c8f).
+; Build it with build-installer.ps1, which passes VERSION, EXE and OUTFILE. It ships
+; upstream's README and its images from readme\.
 ;
 ; It installs under the same name, registry keys and shortcuts as the C++ app, so it
 ; replaces an installed C++ ProcrastiTracker in place (in its folder, if it has one).
@@ -97,9 +98,9 @@ Section "ProcrastiTracker (required)"
   SectionIn RO
   SetOutPath "$INSTDIR"
   File "/oname=procrastitracker.exe" "${EXE}"
-  File "..\PT\README.html"
+  File "readme\README.html"
   SetOutPath "$INSTDIR\images"
-  File "..\PT\images\*.jpg"
+  File "readme\images\*.jpg"
   SetOutPath "$INSTDIR"
   CreateDirectory "$APPDATA\procrastitrackerdbs"
 

@@ -2,9 +2,6 @@
 UpgradeLog.htm
 
 # others
-procrastitracker/Release
-procrastitracker/Debug
-PT/procrastitracker.exe
 ipch/
 *.pdb
 *.ncb
@@ -14,12 +11,10 @@ ipch/
 *.sdf
 *.opensdf
 *.aps
-/ProcrastiTracker_Setup.exe
 
 *.db
 
 *.opendb
-procrastitracker/.vs
 # Rust
 /target
 # Generated benchmark databases (regenerate with bench/run-benchmarks.ps1)

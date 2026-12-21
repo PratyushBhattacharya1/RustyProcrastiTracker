@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use crate::Node;
 
 /// Size and shape of a tree, comparable with the C++ app's `collectstats()` and with
-/// the "3 year stats" in upstream's `src/TODO.txt`.
+/// the "3 year stats" in upstream's TODO list (`docs/TODO.txt`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TreeStats {
     pub nodes: usize,

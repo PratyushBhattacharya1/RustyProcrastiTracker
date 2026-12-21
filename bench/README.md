@@ -80,7 +80,7 @@ load. Same seed and preset, same tree and totals; only the dates follow the cale
 | `3y` | 3 years | ~12.3k | ~60k | 1 MiB |
 | `10x` | 10 years, 3 machines merged | ~115k | ~628k | 10 MiB |
 
-`3y` is calibrated against the "3 year stats" upstream wrote down in `src/TODO.txt`:
+`3y` is calibrated against the "3 year stats" upstream wrote down in `docs/TODO.txt`:
 12k nodes (5k leaves, 6.5k with one child, 500 with several), 60k day records.
 
 ```powershell

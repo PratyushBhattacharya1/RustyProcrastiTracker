@@ -3,6 +3,9 @@
 Milestone 1 ports the C++ app at upstream commit `6400c8f` to Rust, for 64-bit Windows 10
 and newer. This lists what the C++ app does and where the Rust app does it.
 
+The C++ column names files of that commit, which are no longer in this branch: read one with
+`git show 6400c8f:src/<file>` (`pt.nsi` is at the top level: `git show 6400c8f:pt.nsi`).
+
 - ✅ means it behaves the same.
 - ≈ means it is ported with a deliberate difference, numbered in
   [Deliberate differences](#deliberate-differences).

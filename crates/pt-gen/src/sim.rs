@@ -16,7 +16,7 @@ pub enum Preset {
     Tiny,
     /// One year.
     Year,
-    /// Three years, sized after the "3 year stats" in upstream's `src/TODO.txt`
+    /// Three years, sized after the "3 year stats" in upstream's TODO list (`docs/TODO.txt`)
     /// (about 12k nodes and 60k day records).
     ThreeYears,
     /// Ten times the three-year database in nodes and day records, for scaling: ten

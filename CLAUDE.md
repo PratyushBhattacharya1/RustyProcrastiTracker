@@ -9,14 +9,16 @@ seconds and builds a tree of time spent) that is being rewritten in Rust:
 
 - **Milestone 1:** a Windows port (x64, Windows 10+) at feature parity with upstream commit
   `6400c8f`, storing data in SQLite and importing existing `.PT` files.
-- **Milestone 2:** upstream's open issues and `src/TODO.txt`.
+- **Milestone 2:** upstream's open issues and its TODO list, `docs/TODO.txt`.
 - **Milestone 3:** Linux and macOS (with a UI of their own), more browsers, data interop.
 
-The C++ sources (`src/`, `procrastitracker/`, `PT/`, `pt.nsi`) are the behaviour reference until
-the port reaches parity. Leave them unchanged; the benchmark build patches them on the fly.
+The C++ app at upstream commit `6400c8f` is the behaviour reference. Its sources are not in
+this branch: read them with `git show 6400c8f:<path>`, or on `master`. A C++ path in a comment
+or document, such as `src/statview.h`, means that file at `6400c8f`. The benchmark build
+(`bench\build-cpp-baseline.ps1`) exports them from that commit and patches them on the fly.
 
 Git flow: each milestone has a long-lived `milestone-N` branch, work lands through PRs from
-topic branches (`m1/<topic>`) into it, and `master` stays the C++ reference.
+topic branches (`mN/<topic>`) into it, and `master` stays the C++ reference.
 
 ## Commands
 
@@ -126,6 +128,9 @@ How data flows, which takes several files to see:
 
 ## C++ reference map
 
+These files are at upstream commit `6400c8f`, not in this branch: read one with
+`git show 6400c8f:src/<file>`, for example `git show 6400c8f:src/statview.h`.
+
 - `src/procrastitracker.cpp`: `WinMain`, the hidden main window and its `WndProc` (tray menu,
   commands, saving), and the sampling timer.
 - `src/timercallback.h`: `timerfunc`, one sample (foreground window, process, title, URL, idle
@@ -134,6 +139,6 @@ How data flows, which takes several files to see:
 - `src/ddeutil.h`: browser URL capture over DDE.
 - `src/xinputactivity.h`: game controller activity.
 - `src/node.h`, `src/day.h`, `src/nodedb.h`: the tree, day records, `.PT` load and save,
-  culling and merging. The file format is described in `PT/file_format.txt`.
+  culling and merging. The file format is described in `docs/file_format.txt`.
 - `src/statview.h`: the statistics window, the largest part of the app.
 - `src/prefview.h`, `src/away.h`, `src/inputdlg.cpp`: the preferences, away and input dialogs.

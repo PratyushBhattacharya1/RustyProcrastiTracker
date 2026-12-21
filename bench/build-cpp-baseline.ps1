@@ -3,8 +3,10 @@
 Builds the upstream C++ ProcrastiTracker at the pinned parity commit, for benchmarking.
 
 .DESCRIPTION
-Exports the C++ sources at -Commit from git (so later changes on this branch can't leak
-in), applies bench\cpp-baseline.patch, and builds Release|Win32 like upstream's CI.
+Exports the C++ sources at -Commit from git (this branch no longer has them, and later
+changes can't leak in), applies bench\cpp-baseline.patch, and builds Release|Win32 like
+upstream's CI.
+
 The patch only adds two environment variables, PT_WINDOW_CLASS and PT_DATA_DIR, so the
 benchmark copy can run next to an installed ProcrastiTracker without touching its window
 or database.
