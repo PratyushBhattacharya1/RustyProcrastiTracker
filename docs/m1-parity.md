@@ -76,13 +76,18 @@ and newer. This lists what the C++ app does and where the Rust app does it.
 - **DDE address capture** (see 3).
 - **The C++ save files `db_BACKUP.PT` and `db_TEMP.~PT`** (see 7).
 
-## Still open in milestone 1
+## Performance
 
-- **The benchmark report** comparing the Rust app with the C++ baseline on the same
-  synthetic databases (`bench/`). It needs a benchmark run.
-- **Startup CPU and memory.** The 10x database's startup used about three times the C++
-  app's CPU (the parallel load), and more memory, in the tracker benchmark. That needs
-  measuring before and after any change.
+The milestone 1 benchmark compares the Rust app with the C++ baseline on the same
+synthetic databases: [`bench/results/2026-12-21-rust-m1.md`](../bench/results/2026-12-21-rust-m1.md).
+In short:
+- Startup time is the same. An autosave takes 1.1 to 1.5 ms, where the C++ app takes 9
+  to 179 ms, because only the changed rows are written.
+- Startup CPU at the 10x size is 2.2 times the C++ app's, because loading reads on
+  several threads; the first autosave pays it back.
+- Memory is higher, partly from the 64-bit build. About 7.6 MiB at 10x is spare
+  capacity in the loaded day lists, which can be returned.
+- The statistics window is slower to open and, at 10x, to close.
 
 ## Deliberate differences
 
