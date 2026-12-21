@@ -1,0 +1,447 @@
+//! The two trees: rows, coloured bars, and selection in the Statistics tab.
+
+use pt_core::stats::graph;
+use pt_core::stats::{self, Accumulation, Filter, View};
+use pt_core::{NodeId, Settings, Tree};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::{FillRect, PatBlt, ROP_CODE, SelectObject};
+use windows::Win32::UI::Controls::{
+    CDDS_ITEMPOSTPAINT, CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW,
+    CDRF_NOTIFYPOSTPAINT, HTREEITEM, NMTVCUSTOMDRAW, TVIS_EXPANDED, TVIS_SELECTED,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SetFocus, VK_CONTROL, VK_DOWN, VK_END, VK_HOME, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_UP,
+};
+use windows::Win32::UI::Shell::DefSubclassProc;
+use windows::Win32::UI::WindowsAndMessaging::{
+    SendMessageW, WM_KEYDOWN, WM_LBUTTONDOWN, WM_SETREDRAW,
+};
+
+use crate::app;
+use crate::controls::{
+    client_rect, tree_caret, tree_child, tree_clear, tree_hit, tree_insert, tree_item,
+    tree_label_rect, tree_next_visible, tree_root, tree_select, tree_set_selected, tree_walk_next,
+};
+
+use super::{
+    EXPANDED, MAIN, PERIOD, SETTING_SELECTION, Stats, TreeItems, VIEW, WM_REPAINT_TREES,
+    invalidate, key_down, retry_if_busy, with, with_ref,
+};
+
+/// One row of a tree, in the order the rows are added, parents first.
+struct FlatRow {
+    parent: Option<usize>,
+    label: String,
+    node: NodeId,
+    expanded: bool,
+}
+
+pub(super) fn custom_draw(dialog: HWND, which: usize, draw: &NMTVCUSTOMDRAW) -> isize {
+    match draw.nmcd.dwDrawStage {
+        CDDS_PREPAINT => (CDRF_NOTIFYPOSTPAINT | CDRF_NOTIFYITEMDRAW) as isize,
+        CDDS_ITEMPREPAINT => CDRF_NOTIFYPOSTPAINT as isize,
+        CDDS_ITEMPOSTPAINT => {
+            retry_if_busy(
+                dialog,
+                WM_REPAINT_TREES,
+                WPARAM(0),
+                with_ref(|s| s.draw_bar(which, draw)),
+            );
+            CDRF_DODEFAULT as isize
+        }
+        _ => 0,
+    }
+}
+
+/// The tree's own multiple selection: ctrl and shift get dealt with before the control
+/// sees them.
+pub(super) extern "system" fn tree_proc(
+    tree: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    // SAFETY: passes the message on to the tree view unchanged.
+    let default = || unsafe { DefSubclassProc(tree, message, wparam, lparam) };
+    match message {
+        WM_LBUTTONDOWN => {
+            let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
+            let Some(item) = tree_hit(tree, x, y) else {
+                return default();
+            };
+            let shift = key_down(VK_SHIFT);
+            if shift || key_down(VK_CONTROL) {
+                // SAFETY: our own control.
+                let _ = unsafe { SetFocus(Some(tree)) };
+                with(|s| s.click(item, shift));
+                return LRESULT(0);
+            }
+            // A plain click on the item the caret is already on is no change to the
+            // control, so it reports none and the rest of the selection gets dropped here.
+            if tree_caret(tree) == Some(item) {
+                let result = default();
+                with(|s| {
+                    let node = s.item_node(MAIN, tree_item(tree, item).map_or(0, |i| i.0));
+                    s.select_only(node);
+                    s.refresh_selection();
+                });
+                return result;
+            }
+            default()
+        }
+        WM_KEYDOWN => {
+            let key = wparam.0 as u16;
+            if key_down(VK_CONTROL) {
+                if key == u16::from(b'A') {
+                    with(Stats::select_all);
+                    return LRESULT(0);
+                }
+            } else if key_down(VK_SHIFT)
+                && [VK_UP, VK_DOWN, VK_PRIOR, VK_NEXT, VK_HOME, VK_END]
+                    .iter()
+                    .any(|k| k.0 == key)
+            {
+                // The control moves the caret first, which cuts the selection back to
+                // just that one item.
+                let anchor = with(|s| s.anchor).flatten();
+                let result = default();
+                if let Some(caret) = tree_caret(tree) {
+                    with(|s| {
+                        s.extend_selection(anchor, caret);
+                        s.refresh_selection();
+                    });
+                }
+                return result;
+            }
+            default()
+        }
+        _ => default(),
+    }
+}
+
+impl Stats {
+    fn tree_window(&self, which: usize) -> HWND {
+        if which == MAIN {
+            self.tree
+        } else {
+            self.period_tree
+        }
+    }
+
+    /// The node an item of one of the trees stands for, from the item's parameter.
+    pub(super) fn item_node(&self, which: usize, param: isize) -> Option<NodeId> {
+        let index = usize::try_from(param).ok()?.checked_sub(1)?;
+        self.trees[which].nodes.get(index).copied()
+    }
+
+    /// Accumulates the date range and puts it in the tree and the graph (C++
+    /// `rendertree`).
+    pub(super) fn render(&mut self) {
+        let filter = self.filter.clone();
+        VIEW.set(Some(filter.clone()));
+        let Some((acc, rows, scale)) = app::with(|app| {
+            let tree = &app.db().tree;
+            let acc = stats::accumulate(tree, &filter);
+            let (rows, scale) = rows_of(tree, &acc, app.settings());
+            (acc, rows, scale)
+        }) else {
+            return;
+        };
+        self.bars = graph::bars(acc.days(), self.period);
+        self.fill(MAIN, acc, &rows, scale);
+        // The items are all new ones, so the selection has to be put back onto them.
+        self.refresh_selection();
+        // The bars were just rebuilt, which is where a selection that fell out of the
+        // range or lost all its time gets dropped.
+        self.find_selected_bar();
+        self.show_selected_period();
+        if self.time_tab {
+            self.render_period_tree();
+        }
+        self.update_scroll();
+        invalidate(self.graph);
+    }
+
+    /// Puts rows in one of the trees.
+    fn fill(&mut self, which: usize, acc: Accumulation, rows: &[FlatRow], scale: u64) {
+        let tree = self.tree_window(which);
+        // Emptying the tree reports a selection change that isn't one the user made.
+        SETTING_SELECTION.set(true);
+        // SAFETY: plain messages to our own control.
+        unsafe { SendMessageW(tree, WM_SETREDRAW, Some(WPARAM(0)), None) };
+        tree_clear(tree);
+        self.trees[which] = TreeItems {
+            acc: Some(acc),
+            scale,
+            nodes: rows.iter().map(|r| r.node).collect(),
+        };
+        let mut items: Vec<HTREEITEM> = Vec::with_capacity(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            let parent = row.parent.map(|p| items[p]);
+            items.push(tree_insert(
+                tree,
+                parent,
+                &row.label,
+                i as isize + 1,
+                row.expanded,
+            ));
+        }
+        // SAFETY: plain messages to our own control.
+        unsafe { SendMessageW(tree, WM_SETREDRAW, Some(WPARAM(1)), None) };
+        invalidate(tree);
+        SETTING_SELECTION.set(false);
+    }
+
+    /// The period tree: the selected bar's days, or nothing.
+    pub(super) fn render_period_tree(&mut self) {
+        let Some(bar) = self.selected_bar.and_then(|b| self.bars.get(b)) else {
+            tree_clear(self.period_tree);
+            self.trees[PERIOD] = TreeItems::default();
+            return;
+        };
+        // Days without time inside the period add nothing, so the bar's outermost days
+        // with time are range enough.
+        let filter = Filter {
+            first: bar.first,
+            last: bar.last,
+            ..self.filter.clone()
+        };
+        let Some((acc, rows, scale)) = app::with(|app| {
+            let tree = &app.db().tree;
+            let acc = stats::accumulate(tree, &filter);
+            let (rows, scale) = rows_of(tree, &acc, app.settings());
+            (acc, rows, scale)
+        }) else {
+            return;
+        };
+        self.fill(PERIOD, acc, &rows, scale);
+    }
+
+    pub(super) fn info_tip(&self, param: isize) -> Option<String> {
+        let node = self.item_node(MAIN, param)?;
+        let acc = self.trees[MAIN].acc.as_ref()?;
+        app::with(|app| {
+            let tree = &app.db().tree;
+            tree.get(node)?;
+            let parent = stats::stats_parent(tree, node);
+            Some(stats::format_stats(&acc.totals(node), acc.seconds(parent)))
+        })
+        .flatten()
+    }
+
+    /// Draws a row's bar over its label, a piece per tag, as wide as its share of the
+    /// biggest row. Expanded rows get none: their children have them.
+    fn draw_bar(&self, which: usize, draw: &NMTVCUSTOMDRAW) {
+        let tree = draw.nmcd.hdr.hwndFrom;
+        let hdc = draw.nmcd.hdc;
+        let item = HTREEITEM(draw.nmcd.dwItemSpec as isize);
+        let width = client_rect(tree).right;
+        let (Some(mut rc), Some((param, state))) =
+            (tree_label_rect(tree, item), tree_item(tree, item))
+        else {
+            return;
+        };
+        let Some(node) = self.item_node(which, param) else {
+            return;
+        };
+        if state.0 & TVIS_EXPANDED.0 != 0 && tree_child(tree, item).is_some() {
+            rc.left = rc.right;
+            rc.right = width;
+            // SAFETY: the item's device context, for the length of this notification.
+            unsafe { FillRect(hdc, &rc, self.white.0) };
+            return;
+        }
+        let items = &self.trees[which];
+        let Some(acc) = &items.acc else {
+            return;
+        };
+        let seconds = acc.seconds(node);
+        if seconds == 0 {
+            return;
+        }
+        let total = seconds as f64 / items.scale.max(1) as f64 * f64::from(width - rc.left);
+        // The colours multiply with what is drawn already, so the label stays readable.
+        const AND_PATTERN: ROP_CODE = ROP_CODE(0x00A0_00C9);
+        // SAFETY: the item's device context, for the length of this notification; the
+        // brush selected into it is put back.
+        unsafe {
+            let mut old = None;
+            for (tag, tag_seconds) in acc.tags(node).iter().enumerate() {
+                if *tag_seconds == 0 {
+                    continue;
+                }
+                let Some(brush) = self.tag_brushes.get(tag) else {
+                    continue;
+                };
+                let width = (total / seconds as f64 * *tag_seconds as f64) as i32;
+                let previous = SelectObject(hdc, brush.0.into());
+                old.get_or_insert(previous);
+                let _ = PatBlt(hdc, rc.left, rc.top, width, rc.bottom - rc.top, AND_PATTERN);
+                rc.left += width;
+            }
+            if let Some(old) = old {
+                SelectObject(hdc, old);
+            }
+        }
+    }
+
+    // The selection.
+
+    /// Every item, the ones inside collapsed parents included, with its node.
+    fn items(&self, which: usize) -> Vec<(HTREEITEM, Option<NodeId>, bool)> {
+        let tree = self.tree_window(which);
+        let mut all = Vec::new();
+        let mut at = tree_root(tree);
+        while let Some(item) = at {
+            if let Some((param, state)) = tree_item(tree, item) {
+                all.push((
+                    item,
+                    self.item_node(which, param),
+                    state.0 & TVIS_SELECTED.0 != 0,
+                ));
+            }
+            at = tree_walk_next(tree, item);
+        }
+        all
+    }
+
+    /// The selected nodes, in the order the tree lists them.
+    pub(super) fn selected_nodes(&self) -> Vec<NodeId> {
+        self.items(MAIN)
+            .into_iter()
+            .filter_map(|(_, node, _)| node.filter(|n| self.selected.contains(n)))
+            .collect()
+    }
+
+    /// Puts the highlight on exactly the items whose node is selected.
+    pub(super) fn refresh_selection(&self) {
+        for (item, node, shown) in self.items(MAIN) {
+            let selected = node.is_some_and(|n| self.selected.contains(&n));
+            // Items that are right already are left alone rather than marked for a
+            // redraw they don't need.
+            if selected != shown {
+                tree_set_selected(self.tree, item, selected);
+            }
+        }
+    }
+
+    pub(super) fn select_only(&mut self, node: Option<NodeId>) {
+        self.selected.clear();
+        self.selected.extend(node);
+        self.anchor = node;
+    }
+
+    /// Ctrl-A takes everything the tree shows, so nodes folded away inside a collapsed
+    /// parent stay out of it.
+    pub(super) fn select_all(&mut self) {
+        self.selected.clear();
+        let mut first = None;
+        let mut at = tree_root(self.tree);
+        while let Some(item) = at {
+            if let Some(node) =
+                tree_item(self.tree, item).and_then(|(p, _)| self.item_node(MAIN, p))
+            {
+                self.selected.insert(node);
+                first.get_or_insert(node);
+            }
+            at = tree_next_visible(self.tree, item);
+        }
+        self.anchor = first;
+        self.refresh_selection();
+    }
+
+    /// The item a node is shown in, unless it is folded away or not in the tree.
+    fn visible_item(&self, node: NodeId) -> Option<HTREEITEM> {
+        let mut at = tree_root(self.tree);
+        while let Some(item) = at {
+            if tree_item(self.tree, item).and_then(|(p, _)| self.item_node(MAIN, p)) == Some(node) {
+                return Some(item);
+            }
+            at = tree_next_visible(self.tree, item);
+        }
+        None
+    }
+
+    /// Selects everything between two items as the tree shows them.
+    fn select_range(&mut self, from: HTREEITEM, to: HTREEITEM) {
+        self.selected.clear();
+        let mut edges = 0;
+        let mut at = tree_root(self.tree);
+        while let Some(item) = at {
+            edges += usize::from(item == from) + usize::from(item == to);
+            if edges > 0
+                && let Some(node) =
+                    tree_item(self.tree, item).and_then(|(p, _)| self.item_node(MAIN, p))
+            {
+                self.selected.insert(node);
+            }
+            // Both ends have been passed, whichever of the two came first.
+            if edges >= 2 {
+                break;
+            }
+            at = tree_next_visible(self.tree, item);
+        }
+    }
+
+    fn extend_selection(&mut self, anchor: Option<NodeId>, to: HTREEITEM) {
+        let from = anchor.and_then(|a| self.visible_item(a));
+        self.select_range(from.unwrap_or(to), to);
+        // Shift selecting again keeps growing the range from the same anchor.
+        self.anchor =
+            anchor.or_else(|| tree_item(self.tree, to).and_then(|(p, _)| self.item_node(MAIN, p)));
+    }
+
+    /// A ctrl click toggles one node; a shift click selects the range from wherever the
+    /// last plain or ctrl click left the anchor.
+    fn click(&mut self, item: HTREEITEM, shift: bool) {
+        let Some(node) = tree_item(self.tree, item).and_then(|(p, _)| self.item_node(MAIN, p))
+        else {
+            return;
+        };
+        if shift {
+            self.extend_selection(self.anchor, item);
+        } else {
+            if !self.selected.remove(&node) {
+                self.selected.insert(node);
+            }
+            self.anchor = Some(node);
+        }
+        // Moving the caret makes the control select that item by itself, so the rest of
+        // the selection is put back after it.
+        SETTING_SELECTION.set(true);
+        tree_select(self.tree, item);
+        SETTING_SELECTION.set(false);
+        self.refresh_selection();
+    }
+}
+
+/// The rows of a tree, parents before children, and its bar scale.
+fn rows_of(tree: &Tree, acc: &Accumulation, settings: &Settings) -> (Vec<FlatRow>, u64) {
+    EXPANDED.with_borrow(|expanded| {
+        let view = View {
+            min_filter_minutes: settings.min_filter_minutes,
+            fold_level: settings.fold_level,
+            expanded,
+        };
+        let Some(top) = stats::top_row(tree, acc, &view) else {
+            return (Vec::new(), 1);
+        };
+        let scale = stats::bar_scale(tree, acc, &top);
+        let mut rows = Vec::new();
+        let mut stack = vec![(top, None)];
+        while let Some((row, parent)) = stack.pop() {
+            let index = rows.len();
+            let children = stats::child_rows(tree, acc, &view, &row);
+            rows.push(FlatRow {
+                parent,
+                label: row.label,
+                node: row.node,
+                expanded: row.expanded,
+            });
+            stack.extend(children.into_iter().rev().map(|c| (c, Some(index))));
+        }
+        (rows, scale)
+    })
+}
