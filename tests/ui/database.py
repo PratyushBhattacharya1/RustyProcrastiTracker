@@ -65,15 +65,23 @@ def main():
         elif action == "rules":
             process, token = args
             expected = [
-                ("rewrite", "^PT UI rewrite .*$", f"PT UI grouped {token}"),
-                ("title", "^PT UI exclude .*$", ""),
+                ("rewrite", "^PT UI rewrite .*$", f"PT UI grouped {token}", None),
+                ("title", "^PT UI exclude .*$", "", None),
+                ("tag-regex", "^PT UI (sample|grouped) ", "", 1),
             ]
             if db.execute(
-                "SELECT kind, pattern, replacement FROM tracking_rules ORDER BY position"
+                "SELECT kind, pattern, replacement, tag FROM tracking_rules ORDER BY position"
             ).fetchall() != expected:
                 raise SystemExit("Tracking rules were not saved in the configured order")
             if not seconds(db, "path = ?", (f"{process} - PT UI grouped {token}",)):
                 raise SystemExit("The rewritten title was not recorded")
+            tags = db.execute(
+                "SELECT nodes.tag FROM node_paths JOIN nodes ON nodes.id = node_paths.id "
+                "WHERE path IN (?, ?) ORDER BY path",
+                (f"{process} - PT UI sample {token}", f"{process} - PT UI grouped {token}"),
+            ).fetchall()
+            if tags != [(1,), (1,)]:
+                raise SystemExit("Auto-tagging did not cover the existing and new nodes")
             if seconds(db, "path IN (?, ?)", (
                 f"{process} - PT UI rewrite {token}", f"{process} - PT UI exclude {token}"
             )):

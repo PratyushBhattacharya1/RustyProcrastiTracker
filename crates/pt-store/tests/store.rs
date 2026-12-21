@@ -1028,3 +1028,51 @@ fn migrates_v2_and_round_trips_tracking_rules() {
     let (loaded, _) = store.load().unwrap();
     assert_eq!(loaded.settings.rules, db.settings.rules);
 }
+
+#[test]
+fn migrates_v3_with_rules_and_persists_auto_tags() {
+    use pt_core::rules::{Field, Rule, TagMatch};
+
+    let dir = TempDir::new("v3-auto-tags");
+    let path = dir.path(DB_FILE);
+    let mut db = Database::default();
+    let store = Store::create(&path, &mut db).unwrap();
+    store
+        .connection()
+        .execute_batch(
+            "DROP TABLE tracking_rules;
+         CREATE TABLE tracking_rules (
+            position INTEGER PRIMARY KEY,
+            kind TEXT NOT NULL CHECK (kind IN ('rewrite', 'program', 'title')),
+            pattern TEXT NOT NULL,
+            replacement TEXT NOT NULL DEFAULT ''
+         );
+         INSERT INTO tracking_rules VALUES (4, 'program', '^private$', '');
+         PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    drop(store);
+
+    let old = read_database(&path).unwrap();
+    assert_eq!(
+        old.settings.rules,
+        [Rule::Exclude {
+            field: Field::Program,
+            pattern: "^private$".into()
+        }]
+    );
+
+    let mut store = Store::open(&path).unwrap();
+    let (mut db, report) = store.load().unwrap();
+    assert!(report.is_clean());
+    assert_eq!(db.settings.rules, old.settings.rules);
+    let target = db.add_tag("A target", Rgb::new(10, 20, 30)).unwrap();
+    db.settings.rules.push(Rule::Tag {
+        mode: TagMatch::Substring,
+        pattern: "Inbox".into(),
+        slot: target,
+    });
+    store.save(&mut db).unwrap();
+    let (saved, _) = store.load().unwrap();
+    assert_eq!(saved.settings.rules, db.settings.rules);
+}

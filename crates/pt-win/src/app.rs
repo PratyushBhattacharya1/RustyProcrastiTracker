@@ -88,7 +88,11 @@ impl App {
     /// loads to merge. Tags match by name; local preferences still apply.
     pub fn merge_in(&mut self, mut other: Database) {
         other.tree.cull(self.db.settings.cull_seconds);
+        let first = self.db.tree.id_bound();
         self.db.merge_in(&other);
+        if let Some(rules) = &self.tracking_rules {
+            rules.tag_new_nodes(&mut self.db.tree, first, self.db.settings.tags.len());
+        }
     }
 
     /// Whether `path` is one of this copy of the app's database files: the one it has
@@ -167,16 +171,16 @@ impl App {
                         idle_seconds,
                         input: ACTIVITY.take_input(),
                     };
-                    let Some(title) = self
-                        .tracking_rules
-                        .as_ref()
-                        .and_then(|rules| rules.title(&program, &title))
-                    else {
-                        continue;
-                    };
-                    let text = track::sample_text(&program, &site, &title);
-                    if !text.is_empty() {
-                        track::record(&mut self.db, &text, at, hit);
+                    if let Some(rules) = &self.tracking_rules {
+                        let _ = track::record_foreground(
+                            &mut self.db,
+                            rules,
+                            &program,
+                            &site,
+                            &title,
+                            at,
+                            hit,
+                        );
                     }
                 }
             }
@@ -185,16 +189,35 @@ impl App {
 
     /// Records `seconds` of away time as `text`, now.
     pub fn record_away(&mut self, text: &str, seconds: u32) {
-        track::record(&mut self.db, text, local_now(), Hit::Away { seconds });
+        let at = local_now();
+        let hit = Hit::Away { seconds };
+        if let Some(rules) = &self.tracking_rules {
+            track::record_tagged(&mut self.db, rules, text, at, hit);
+        } else {
+            track::record(&mut self.db, text, at, hit);
+        }
     }
 
     /// Installs the rules validated by the editor, and saves so exclusions survive a restart.
-    pub fn set_tracking_rules(&mut self, rules: Vec<Rule>, compiled: Rules) {
-        if self.db.settings.rules != rules {
+    pub fn set_tracking_rules(&mut self, rules: Vec<Rule>, compiled: Rules, tag_existing: bool) {
+        if tag_existing {
+            let tag_count = self.db.settings.tags.len();
+            compiled.tag_existing(&mut self.db.tree, tag_count);
+        }
+        if self.db.settings.rules != rules || tag_existing {
             self.db.settings.rules = rules;
             self.tracking_rules = Some(compiled);
             self.save();
         }
+    }
+
+    /// Removes a tag and refreshes the compiled rules with the remaining slots.
+    pub fn remove_tag(&mut self, index: usize) -> bool {
+        if !self.db.remove_tag(index) {
+            return false;
+        }
+        self.tracking_rules = Rules::compile(&self.db.settings.rules).ok();
+        true
     }
 
     /// Changes a setting from the settings dialog, keeping it in range, and applies it.

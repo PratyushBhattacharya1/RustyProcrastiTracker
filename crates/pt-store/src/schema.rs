@@ -11,7 +11,7 @@ pub const APPLICATION_ID: i64 = 0x5054_4442;
 
 /// `PRAGMA user_version` this crate writes. Bump it with a migration in [`init`] for
 /// every schema change.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// The activity tables. Version 2 allowed variable tag counts.
 ///
@@ -90,13 +90,14 @@ FROM days d JOIN node_paths p ON p.id = d.node;
 
 ";
 
-/// Version 3 stores the ordered rules separately from the numeric settings.
+/// Ordered tracking rules, including the tag a version 4 rule assigns.
 const RULES_SCHEMA: &str = "
 CREATE TABLE tracking_rules (
     position    INTEGER PRIMARY KEY,
-    kind        TEXT NOT NULL CHECK (kind IN ('rewrite', 'program', 'title')),
+    kind        TEXT NOT NULL CHECK (kind IN ('rewrite', 'program', 'title', 'tag-substring', 'tag-regex')),
     pattern     TEXT NOT NULL,
-    replacement TEXT NOT NULL DEFAULT ''
+    replacement TEXT NOT NULL DEFAULT '',
+    tag         INTEGER REFERENCES tags (id)
 );
 ";
 
@@ -127,13 +128,23 @@ pub fn init(conn: &Connection) -> Result<(), Error> {
     } else {
         match version {
             1 => migrate_tags(&tx)?,
-            2 => {}
+            2 | 3 => {}
             SCHEMA_VERSION => return Ok(()),
             v if v > SCHEMA_VERSION => return Err(Error::NewerSchema(v)),
             _ => return Err(Error::NotOurs),
         }
     }
+    if version == 3 {
+        tx.execute_batch("ALTER TABLE tracking_rules RENAME TO v3_rules")?;
+    }
     tx.execute_batch(RULES_SCHEMA)?;
+    if version == 3 {
+        tx.execute_batch(
+            "INSERT INTO tracking_rules (position, kind, pattern, replacement)
+             SELECT position, kind, pattern, replacement FROM v3_rules;
+             DROP TABLE v3_rules;",
+        )?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())
@@ -170,7 +181,7 @@ pub fn check(conn: &Connection) -> Result<(), Error> {
     }
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     match version {
-        1 | 2 | SCHEMA_VERSION => Ok(()),
+        1 | 2 | 3 | SCHEMA_VERSION => Ok(()),
         v if v > SCHEMA_VERSION => Err(Error::NewerSchema(v)),
         _ => Err(Error::NotOurs),
     }

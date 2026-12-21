@@ -93,6 +93,8 @@
 #define IDC_RULE_TEST                    1070
 #define IDC_RULE_RESULT                  1071
 #define IDC_RULE_SAMPLE_LABEL            1072
+#define IDC_RULE_TARGET_TAG              1073
+#define IDC_RULE_TAG_EXISTING            1074
 #define IDC_STATIC                      -1
 
 // Next default values for new objects
