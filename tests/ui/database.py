@@ -44,6 +44,11 @@ def seed(db):
                 "INSERT INTO days VALUES (?, ?, 0, 600, 0, 0, 0, 0, 0)",
                 (node, int(day.strftime("%Y%m%d"))),
             )
+            if name == "UI fixture this day":
+                db.execute(
+                    "INSERT INTO days VALUES (?, ?, 0, 600, 0, 0, 0, 0, 0)",
+                    (node, int((today - timedelta(days=2)).strftime("%Y%m%d"))),
+                )
 
 
 def main():
@@ -75,6 +80,17 @@ def main():
                 raise SystemExit("SQLite export did not keep the applied custom tag")
             if db.execute("PRAGMA integrity_check").fetchone() != ("ok",):
                 raise SystemExit("SQLite export is damaged")
+        elif action in ("range-scale", "range-delete"):
+            actual = db.execute(
+                "SELECT date, active_seconds FROM day_records WHERE path = ? ORDER BY date",
+                ("UI fixture this day",),
+            ).fetchall()
+            today = date.today()
+            expected = [((today - timedelta(days=2)).isoformat(), 600)]
+            if action == "range-scale":
+                expected.append((today.isoformat(), 300))
+            if actual != expected:
+                raise SystemExit("Date range edit did not preserve the time outside Today")
         elif action == "merge":
             # Distinct dates make opening either file twice fail this check.
             query = (
