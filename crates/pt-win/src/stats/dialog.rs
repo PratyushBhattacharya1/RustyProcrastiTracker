@@ -38,6 +38,7 @@ use crate::controls::{
     tab_insert, tab_selected, tab_strip_height, window_rect,
 };
 use crate::dialogs::{self, leading_number};
+use crate::theme;
 use crate::util::{from_wide, instance, local_now, truncate_utf8};
 
 use super::{
@@ -342,6 +343,7 @@ fn init(dialog: HWND) {
         scroll: 0,
         time_tab: false,
     };
+    theme::attach(dialog);
     STATS.with(|s| *s.borrow_mut() = Some(stats));
     with(|s| {
         s.render();

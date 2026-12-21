@@ -6,8 +6,8 @@ use pt_core::stats;
 use pt_core::stats::graph::{self, Period};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BLACK_BRUSH, BeginPaint, EndPaint, FillRect, FrameRect, GetStockObject, HBRUSH, InflateRect,
-    InvalidateRect, PAINTSTRUCT,
+    BLACK_BRUSH, BeginPaint, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, EndPaint, FillRect,
+    FrameRect, GetStockObject, GetSysColorBrush, HBRUSH, InflateRect, InvalidateRect, PAINTSTRUCT,
 };
 use windows::Win32::UI::Controls::{SetScrollInfo, SetScrollPos};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -23,6 +23,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::app;
 use crate::controls::{client_rect, list_clear, list_insert, list_set_text};
+use crate::theme::{self, Theme};
 use crate::util::instance;
 
 use super::{MAIN, Stats, invalidate, retry_if_busy, with, with_ref};
@@ -217,10 +218,36 @@ impl Stats {
     fn paint_graph(&self, hdc: windows::Win32::Graphics::Gdi::HDC) {
         let all = client_rect(self.graph);
         let area = self.graph_area();
+        let theme = theme::of(self.dialog);
+        // SAFETY: these are stock and system brush handles; the window does not own them.
+        let (frame, background, selection, outline) = unsafe {
+            match theme {
+                Theme::Light => (
+                    self.grey.0,
+                    self.white.0,
+                    self.selected_brush.0,
+                    HBRUSH(GetStockObject(BLACK_BRUSH).0),
+                ),
+                Theme::Dark => theme::DARK.with(|colors| {
+                    (
+                        colors.background.0,
+                        colors.surface.0,
+                        colors.selected.0,
+                        colors.accent.0,
+                    )
+                }),
+                Theme::HighContrast => (
+                    GetSysColorBrush(COLOR_WINDOWTEXT),
+                    GetSysColorBrush(COLOR_WINDOW),
+                    GetSysColorBrush(COLOR_WINDOW),
+                    GetSysColorBrush(COLOR_HIGHLIGHT),
+                ),
+            }
+        };
         // SAFETY: the paint DC of our own window, for the length of WM_PAINT.
         unsafe {
-            FillRect(hdc, &all, self.grey.0);
-            FillRect(hdc, &area, self.white.0);
+            FillRect(hdc, &all, frame);
+            FillRect(hdc, &area, background);
         }
         let layout = self.graph_layout(area.right - area.left);
         if layout.scale == 0 {
@@ -246,7 +273,7 @@ impl Stats {
             // SAFETY: as above; the brushes are this window's or stock ones.
             unsafe {
                 if selected {
-                    FillRect(hdc, &rt, self.selected_brush.0);
+                    FillRect(hdc, &rt, selection);
                 }
                 for segment in graph::segments(bar, &layout, self.period, self.normalized, height) {
                     let piece = RECT {
@@ -254,14 +281,16 @@ impl Stats {
                         bottom: area.top + segment.bottom,
                         ..rt
                     };
-                    if let Some(brush) = self.tag_brushes.get(segment.tag) {
+                    if theme == Theme::HighContrast {
+                        FillRect(hdc, &piece, GetSysColorBrush(COLOR_WINDOWTEXT));
+                    } else if let Some(brush) = self.tag_brushes.get(segment.tag) {
                         FillRect(hdc, &piece, brush.0);
                     }
                 }
                 // Normalized bars all reach the top, which leaves the selected one's
                 // backing fill covered, so it gets an outline as well.
                 if selected {
-                    FrameRect(hdc, &rt, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+                    FrameRect(hdc, &rt, outline);
                 }
             }
         }

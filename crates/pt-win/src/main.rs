@@ -37,6 +37,8 @@ mod sampler;
 #[cfg(windows)]
 mod stats;
 #[cfg(windows)]
+mod theme;
+#[cfg(windows)]
 mod util;
 #[cfg(windows)]
 mod window;
