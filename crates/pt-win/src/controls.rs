@@ -196,12 +196,18 @@ pub fn tree_hit(tree: HWND, x: i32, y: i32) -> Option<HTREEITEM> {
     (item != 0 && (hit.flags.0 & TVHT_ONITEM.0) != 0).then_some(HTREEITEM(item))
 }
 
-/// The rectangle of the item's label.
-pub fn tree_label_rect(tree: HWND, item: HTREEITEM) -> Option<RECT> {
+/// The rectangle of the whole item, or just its label when `text_only` is set.
+pub fn tree_item_rect(tree: HWND, item: HTREEITEM, text_only: bool) -> Option<RECT> {
     // The message takes the item in the rectangle it fills in.
     let mut r = [0isize; size_of::<RECT>() / size_of::<isize>()];
     r[0] = item.0;
-    if send(tree, TVM_GETITEMRECT, 1, r.as_mut_ptr() as isize) == 0 {
+    if send(
+        tree,
+        TVM_GETITEMRECT,
+        usize::from(text_only),
+        r.as_mut_ptr() as isize,
+    ) == 0
+    {
         return None;
     }
     // SAFETY: the array is the size of a RECT and was filled in as one.

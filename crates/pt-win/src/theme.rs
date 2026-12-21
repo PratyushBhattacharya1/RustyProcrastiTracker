@@ -14,8 +14,10 @@ use windows::Win32::UI::Controls::{
     CDDS_PREPAINT, CDIS_DEFAULT, CDIS_DISABLED, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED,
     CDRF_SKIPDEFAULT, LVM_SETBKCOLOR, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, NM_CUSTOMDRAW,
     NMCUSTOMDRAW, NMHDR, SetWindowTheme, TCIF_TEXT, TCITEMW, TCM_GETCURSEL, TCM_GETITEMCOUNT,
-    TCM_GETITEMRECT, TCM_GETITEMW, TVM_SETBKCOLOR, TVM_SETLINECOLOR, TVM_SETTEXTCOLOR,
+    TCM_GETITEMRECT, TCM_GETITEMW, TVM_GETITEMHEIGHT, TVM_SETBKCOLOR, TVM_SETITEMHEIGHT,
+    TVM_SETLINECOLOR, TVM_SETTEXTCOLOR,
 };
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::Shell::{
     DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
@@ -192,6 +194,17 @@ fn style_control(window: HWND, dark: bool) {
         send(window, TVM_SETBKCOLOR, 0, background);
         send(window, TVM_SETTEXTCOLOR, 0, foreground);
         send(window, TVM_SETLINECOLOR, 0, lines);
+        // Start from the native height on each theme change. Dark mode needs an
+        // extra band below the label to show the time bar at a shared scale.
+        send(window, TVM_SETITEMHEIGHT, usize::MAX, 0);
+        if dark {
+            let native_height = send(window, TVM_GETITEMHEIGHT, 0, 0) as usize;
+            // SAFETY: the tree belongs to this dialog.
+            let dpi = unsafe { GetDpiForWindow(window) }.max(96) as usize;
+            // The control rounds odd heights down. Add both margins in even pixels.
+            let padding = (6 * dpi).div_ceil(96);
+            send(window, TVM_SETITEMHEIGHT, native_height + 2 * padding, 0);
+        }
     } else if class_is(window, "SysListView32") {
         // SAFETY: system color queries and a control belonging to our dialog.
         let (background, foreground) = unsafe {

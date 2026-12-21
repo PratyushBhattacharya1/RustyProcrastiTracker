@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::app;
 use crate::controls::{
     client_rect, tree_caret, tree_child, tree_clear, tree_hit, tree_insert, tree_item,
-    tree_label_rect, tree_next_visible, tree_root, tree_select, tree_set_selected, tree_walk_next,
+    tree_item_rect, tree_next_visible, tree_root, tree_select, tree_set_selected, tree_walk_next,
 };
 use crate::theme::{self, Theme};
 
@@ -232,7 +232,7 @@ impl Stats {
         .flatten()
     }
 
-    /// Draws a row's bar over its label, a piece per tag, as wide as its share of the
+    /// Draws a row's bar, a piece per tag, as wide as its share of the
     /// biggest row. Expanded rows get none: their children have them.
     fn draw_bar(&self, which: usize, draw: &NMTVCUSTOMDRAW) {
         let theme = theme::of(self.dialog);
@@ -245,7 +245,7 @@ impl Stats {
         let item = HTREEITEM(draw.nmcd.dwItemSpec as isize);
         let width = client_rect(tree).right;
         let (Some(mut rc), Some((param, state))) =
-            (tree_label_rect(tree, item), tree_item(tree, item))
+            (tree_item_rect(tree, item, !dark), tree_item(tree, item))
         else {
             return;
         };
@@ -270,18 +270,19 @@ impl Stats {
         if seconds == 0 {
             return;
         }
+        let mut edge = width;
         if dark {
-            // Leave the native text and its selection untouched. The colors of
-            // the tags go beside the label instead of multiplying with it.
-            rc.left = rc.right + self.px(4);
-            let inset = (rc.bottom - rc.top) / 4;
-            rc.top += inset;
-            rc.bottom -= inset;
-            if rc.left >= width {
+            // Use a band below the native text so every row shares the same scale.
+            let inset = self.px(4);
+            rc.left = inset;
+            edge -= inset;
+            rc.bottom -= self.px(1);
+            rc.top = rc.bottom - self.px(3);
+            if rc.left >= edge {
                 return;
             }
         }
-        let total = seconds as f64 / items.scale.max(1) as f64 * f64::from(width - rc.left);
+        let total = seconds as f64 / items.scale.max(1) as f64 * f64::from(edge - rc.left);
         // The colours multiply with what is drawn already, so the label stays readable.
         const AND_PATTERN: ROP_CODE = ROP_CODE(0x00A0_00C9);
         // SAFETY: the item's device context, for the length of this notification; the
