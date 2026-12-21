@@ -87,7 +87,7 @@ public static class Ui
         // The shell nests the filename edit under the combo or in a DirectUI pane.
         foreach (var child in Descendants(dialog)) {
             int id = GetDlgCtrlID(child);
-            if ((id == 0x3E9 || id == 0x480) && ClassName(child) == "Edit" &&
+            if ((id == 0x3E9 || id == 0x480 || id == 0x47C) && ClassName(child) == "Edit" &&
                 IsWindowVisible(child)) return child;
         }
         return IntPtr.Zero;
