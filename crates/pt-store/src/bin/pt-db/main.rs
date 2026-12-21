@@ -95,10 +95,11 @@ fn export(args: &[String]) -> Result<(), String> {
     pt_legacy::write_file(&legacy, output).map_err(|e| format!("{}: {e}", output.display()))?;
     if report != Default::default() {
         println!(
-            "export losses: {} days, {} tags, {} shortened tag names",
+            "export losses: {} days, {} tags, {} shortened tag names, {} tracking rules",
             report.skipped_days,
             report.skipped_tags.len(),
-            report.shortened_tag_names
+            report.shortened_tag_names,
+            report.skipped_rules
         );
     }
     print_shape(output, &db.tree.shape());

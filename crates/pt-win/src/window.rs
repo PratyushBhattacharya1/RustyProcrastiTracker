@@ -39,6 +39,7 @@ pub const WM_WARN: u32 = WM_APP + 3;
 /// [`CMD_STATS`] and [`CMD_EXIT`], and a second copy of the app sends [`CMD_STATS`].
 pub const CMD_STATS: u16 = u16::from_be_bytes(*b"ST");
 pub const CMD_SETTINGS: u16 = u16::from_be_bytes(*b"AS");
+const CMD_TRACKING_RULES: u16 = u16::from_be_bytes(*b"TR");
 pub const CMD_ABOUT: u16 = u16::from_be_bytes(*b"AB");
 pub const CMD_EXPORT_HTML: u16 = u16::from_be_bytes(*b"EH");
 pub const CMD_EXPORT_VIEW: u16 = u16::from_be_bytes(*b"EF");
@@ -259,6 +260,7 @@ fn command(window: HWND, id: u16) -> bool {
     match id {
         CMD_STATS => stats::show(window),
         CMD_SETTINGS => dialogs::settings(window),
+        CMD_TRACKING_RULES => crate::tracking_rules::show(window),
         CMD_ABOUT => dialogs::about(window),
         CMD_EXPORT_HTML => exports::export_html(window),
         CMD_EXPORT_VIEW => exports::export_view(window),
@@ -281,6 +283,7 @@ fn show_menu(window: HWND) {
         for (id, text) in [
             (CMD_STATS, w!("View Statistics..")),
             (CMD_SETTINGS, w!("Advanced Settings..")),
+            (CMD_TRACKING_RULES, w!("Tracking Rules...")),
             (CMD_EXPORT_HTML, w!("Export HTML (view)..")),
             (CMD_EXPORT_VIEW, w!("Export database (view) ..")),
             (CMD_MERGE, w!("Merge in database..")),

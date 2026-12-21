@@ -62,6 +62,22 @@ def main():
         elif action == "sample":
             # Check that the sampler kept both the executable and synthetic title.
             print(seconds(db, "path = ?", (args[0],)))
+        elif action == "rules":
+            process, token = args
+            expected = [
+                ("rewrite", "^PT UI rewrite .*$", f"PT UI grouped {token}"),
+                ("title", "^PT UI exclude .*$", ""),
+            ]
+            if db.execute(
+                "SELECT kind, pattern, replacement FROM tracking_rules ORDER BY position"
+            ).fetchall() != expected:
+                raise SystemExit("Tracking rules were not saved in the configured order")
+            if not seconds(db, "path = ?", (f"{process} - PT UI grouped {token}",)):
+                raise SystemExit("The rewritten title was not recorded")
+            if seconds(db, "path IN (?, ?)", (
+                f"{process} - PT UI rewrite {token}", f"{process} - PT UI exclude {token}"
+            )):
+                raise SystemExit("A raw or excluded title was recorded")
         elif action == "away":
             if (seconds(db, "path = ?", ("Away - Commute or Travel",)) != 4900
                     or seconds(db, "path LIKE 'Away - %'") != 4900):
@@ -78,6 +94,8 @@ def main():
             ).fetchone()
             if tag != ("UI custom tag",):
                 raise SystemExit("SQLite export did not keep the applied custom tag")
+            if db.execute("SELECT COUNT(*) FROM tracking_rules").fetchone() != (0,):
+                raise SystemExit("SQLite view export disclosed private tracking rules")
             if db.execute("PRAGMA integrity_check").fetchone() != ("ok",):
                 raise SystemExit("SQLite export is damaged")
         elif action in ("range-scale", "range-delete"):

@@ -135,6 +135,8 @@ pub struct Settings {
     pub fold_level: u32,
     /// The tags in display order. Slot zero is the fallback for untagged nodes.
     pub tags: Vec<Tag>,
+    /// Exclusions and title rewrites applied to the foreground window.
+    pub rules: Vec<crate::rules::Rule>,
 }
 
 impl Default for Settings {
@@ -154,6 +156,7 @@ impl Default for Settings {
             min_filter_minutes: 0,
             fold_level: 1,
             tags: Tag::defaults(),
+            rules: Vec::new(),
         }
     }
 }

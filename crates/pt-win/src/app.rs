@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use pt_core::rules::{Rule, Rules};
 use pt_core::track::{self, AWAY_OTHER, AwayAction, Hit, SaveSchedule};
 use pt_core::{Database, Date, Settings};
 use pt_store::{Opened, Store, backup, open_or_import};
@@ -51,6 +52,7 @@ pub struct App {
     /// The sample timer's interval, which each sample counts for.
     sample_seconds: u32,
     sampler: Sampler,
+    tracking_rules: Option<Rules>,
     hooks: HookThread,
     /// The last day this run made sure there is a daily backup for.
     backed_up: Option<Date>,
@@ -154,7 +156,9 @@ impl App {
                     self.schedule.idle(tick_ms(), unsaved);
                 }
                 Observation::Window {
-                    text,
+                    program,
+                    site,
+                    title,
                     idle_seconds,
                     at,
                 } => {
@@ -163,7 +167,17 @@ impl App {
                         idle_seconds,
                         input: ACTIVITY.take_input(),
                     };
-                    track::record(&mut self.db, &text, at, hit);
+                    let Some(title) = self
+                        .tracking_rules
+                        .as_ref()
+                        .and_then(|rules| rules.title(&program, &title))
+                    else {
+                        continue;
+                    };
+                    let text = track::sample_text(&program, &site, &title);
+                    if !text.is_empty() {
+                        track::record(&mut self.db, &text, at, hit);
+                    }
                 }
             }
         }
@@ -172,6 +186,15 @@ impl App {
     /// Records `seconds` of away time as `text`, now.
     pub fn record_away(&mut self, text: &str, seconds: u32) {
         track::record(&mut self.db, text, local_now(), Hit::Away { seconds });
+    }
+
+    /// Installs the rules validated by the editor, and saves so exclusions survive a restart.
+    pub fn set_tracking_rules(&mut self, rules: Vec<Rule>, compiled: Rules) {
+        if self.db.settings.rules != rules {
+            self.db.settings.rules = rules;
+            self.tracking_rules = Some(compiled);
+            self.save();
+        }
     }
 
     /// Changes a setting from the settings dialog, keeping it in range, and applies it.
@@ -356,6 +379,17 @@ pub fn run() -> ExitCode {
         Ok(sampler) => sampler,
         Err(e) => return abandon(Some(&e)),
     };
+    let tracking_rules = match Rules::compile(&db.settings.rules) {
+        Ok(rules) => Some(rules),
+        Err(error) => {
+            message(
+                Some(window),
+                &format!("Foreground tracking is paused until the rules are corrected.\n\n{error}"),
+                MB_ICONERROR | MB_OK,
+            );
+            None
+        }
+    };
     let mut app = App {
         window,
         data_dir: config.data_dir,
@@ -364,6 +398,7 @@ pub fn run() -> ExitCode {
         schedule: SaveSchedule::new(tick_ms()),
         sample_seconds: 0,
         sampler,
+        tracking_rules,
         hooks,
         backed_up: None,
         warnings: Vec::new(),

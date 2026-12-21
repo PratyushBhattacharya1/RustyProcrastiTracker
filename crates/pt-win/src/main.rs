@@ -39,6 +39,8 @@ mod stats;
 #[cfg(windows)]
 mod theme;
 #[cfg(windows)]
+mod tracking_rules;
+#[cfg(windows)]
 mod util;
 #[cfg(windows)]
 mod window;

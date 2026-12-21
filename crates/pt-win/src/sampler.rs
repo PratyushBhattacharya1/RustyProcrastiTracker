@@ -21,14 +21,14 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, PostMessageW,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, PostMessageW,
 };
 use windows::core::{BOOL, PWSTR};
 
 use crate::activity::ACTIVITY;
 use crate::address_bar::AddressBar;
 use crate::controller::Controllers;
-use crate::util::{from_wide, local_now, tick_ms, truncate_utf8};
+use crate::util::{from_wide, local_now, tick_ms};
 use crate::window::WM_SAMPLED;
 
 /// What a look at the foreground window found.
@@ -41,7 +41,9 @@ pub enum Observation {
     Idle,
     /// A sample to record.
     Window {
-        text: String,
+        program: String,
+        site: String,
+        title: String,
         idle_seconds: u32,
         at: LocalTime,
     },
@@ -150,12 +152,13 @@ fn observe(
     } else {
         String::new()
     };
-    let text = track::sample_text(&process, track::url_site(&url), &window_title(window));
-    if text.is_empty() {
+    let Some(title) = window_title(window) else {
         return Observation::Nothing;
-    }
+    };
     Observation::Window {
-        text,
+        program: process,
+        site: track::url_site(&url).to_owned(),
+        title,
         idle_seconds,
         at,
     }
@@ -250,11 +253,23 @@ fn child_process(window: HWND, pid: u32) -> u32 {
     search.found
 }
 
-fn window_title(window: HWND) -> String {
-    let mut buf = [0u16; MAX_TEXT + 1];
-    // SAFETY: buf is a valid buffer of the length passed.
-    let len = unsafe { GetWindowTextW(window, &mut buf) };
-    let mut title = from_wide(&buf[..usize::try_from(len).unwrap_or(0)]);
-    truncate_utf8(&mut title, MAX_TEXT);
-    title
+/// Read the whole title so an exclusion can match even past the storage limit.
+fn window_title(window: HWND) -> Option<String> {
+    const MAX_READ_UNITS: usize = 65_536;
+    for _ in 0..3 {
+        // SAFETY: queries the title length of a foreground window.
+        let length = unsafe { GetWindowTextLengthW(window) }.max(0) as usize;
+        if length >= MAX_READ_UNITS {
+            return None;
+        }
+        // Leave space beyond the reported length in case the title changes.
+        let mut buf = vec![0u16; length + 2];
+        // SAFETY: buf is a valid buffer of the length passed.
+        let read = unsafe { GetWindowTextW(window, &mut buf) }.max(0) as usize;
+        if read < buf.len() - 1 {
+            return Some(from_wide(&buf[..read]));
+        }
+    }
+    // It is safer to skip the changing sample than match an exclusion on a prefix.
+    None
 }

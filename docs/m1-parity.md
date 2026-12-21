@@ -180,3 +180,6 @@ Installer:
     own, and unticking it removes the startup shortcut an earlier install made.
     Uninstalling removes the installed files and then the folder only if it is empty,
     where the C++ uninstaller deletes the whole folder.
+
+Tracking Rules in the tray menu can exclude original program names or titles and
+rewrite titles before new samples are recorded. Saved rules are kept in SQLite.

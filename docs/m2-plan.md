@@ -99,7 +99,10 @@ In order. Each line gives the issues it closes, then what it does.
    expression with a replacement, applied to a sample before it is split into a path, so
    `.* - YouTube` becomes `YouTube`, and exclude rules by program or title. Rules are
    stored in a new table (schema version 3, migrated from 2 and tested on a prior
-   file).
+   file). The tray's Tracking Rules editor tests patterns on sample values before
+   saving. Exclusions use the original program or title, then ordered rewrites
+   modify the title before the tracker builds its path. Program patterns match the
+   lowercase executable name without its extension. View exports omit private rules.
 8. **`m2/auto-tag`: tag by rule.** #48, #74, #96, and the TODO's persistent substring
    tagging. A rule (substring or regular expression) tags matching nodes now and as they
    appear.

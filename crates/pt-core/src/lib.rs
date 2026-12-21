@@ -16,6 +16,7 @@
 mod build;
 pub mod date;
 mod day;
+pub mod rules;
 mod settings;
 pub mod split;
 pub mod stats;

@@ -491,8 +491,9 @@ fn upgrades_version_one_without_losing_tag_assignments() {
     db.tree.add_day(node, sample("2021-01-02", 500));
     db.settings.tags[14].name = "Existing tag".into();
     let store = Store::create(&path, &mut db).unwrap();
-    // V1 had the same tables and required fifteen slots on read.
+    // V1 had no tracking rules table and required fifteen tag slots on read.
     let conn = store.connection();
+    conn.execute_batch("DROP TABLE tracking_rules").unwrap();
     conn.execute("DELETE FROM tags WHERE id = 3", []).unwrap();
     conn.pragma_update(None, "user_version", 1).unwrap();
     drop(store);
@@ -511,7 +512,7 @@ fn upgrades_version_one_without_losing_tag_assignments() {
         .connection()
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, schema::SCHEMA_VERSION);
     let (loaded, report) = store.load().unwrap();
     assert!(report.is_clean());
     assert_eq!(loaded.settings.tags, db.settings.tags);
@@ -975,4 +976,55 @@ fn a_pt_file_is_read_without_culling() {
     assert!(read.tree.shape().days > imported.tree.shape().days);
     read.tree.cull(imported.settings.cull_seconds);
     assert_same(&export_legacy(&imported).0, &export_legacy(&read).0);
+}
+
+#[test]
+fn migrates_v2_and_round_trips_tracking_rules() {
+    use pt_core::rules::{Field, Rule};
+
+    let dir = TempDir::new("v2-rules");
+    let path = dir.path(DB_FILE);
+    let mut db = Database::default();
+    let node = db.tree.insert_path(&["app"]);
+    db.tree.add_day(node, sample("2021-01-02", 500));
+    let tag = db.add_tag("Old custom tag", Rgb::new(1, 2, 3)).unwrap();
+    db.tree.set_tag(node, tag);
+    let store = Store::create(&path, &mut db).unwrap();
+    let conn = store.connection();
+    conn.execute_batch("DROP TABLE tracking_rules; PRAGMA user_version = 2;")
+        .unwrap();
+    drop(store);
+
+    let old = read_database(&path).unwrap();
+    assert!(old.settings.rules.is_empty());
+    assert_eq!(old.settings.tags, db.settings.tags);
+
+    let mut store = Store::open(&path).unwrap();
+    let (mut db, report) = store.load().unwrap();
+    assert!(report.is_clean());
+    let node = db.tree.find_path(&["app"]).unwrap();
+    assert_eq!(db.tree.node(node).tag(), tag);
+    assert_eq!(db.tree.node(node).days()[0].active_seconds, 500);
+    db.settings.rules = vec![
+        Rule::Rewrite {
+            pattern: ".* - Browser".into(),
+            replacement: "Browser".into(),
+        },
+        Rule::Exclude {
+            field: Field::Program,
+            pattern: "^mail$".into(),
+        },
+        Rule::Exclude {
+            field: Field::Title,
+            pattern: "^Private".into(),
+        },
+    ];
+    store.save(&mut db).unwrap();
+    let (loaded, _) = store.load().unwrap();
+    assert_eq!(loaded.settings.rules, db.settings.rules);
+
+    db.settings.rules.remove(0);
+    store.save(&mut db).unwrap();
+    let (loaded, _) = store.load().unwrap();
+    assert_eq!(loaded.settings.rules, db.settings.rules);
 }

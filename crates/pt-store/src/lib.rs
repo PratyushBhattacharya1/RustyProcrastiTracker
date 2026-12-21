@@ -24,6 +24,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use pt_core::rules::{Field, Rule};
 use pt_core::{BuildReport, CullStats, Database, Date, Day, Rgb, Settings, Tag, Tree, TreeBuilder};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -568,6 +569,30 @@ fn load_settings(conn: &Connection) -> Result<(Settings, Vec<usize>, bool), Erro
     }
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let old = version == 1;
+    if version >= 3 {
+        let mut rules = conn
+            .prepare("SELECT kind, pattern, replacement FROM tracking_rules ORDER BY position")?;
+        let mut rows = rules.query([])?;
+        while let Some(row) = rows.next()? {
+            let pattern = row.get(1)?;
+            let rule = match row.get_ref(0)?.as_str()? {
+                "rewrite" => Rule::Rewrite {
+                    pattern,
+                    replacement: row.get(2)?,
+                },
+                "program" => Rule::Exclude {
+                    pattern,
+                    field: Field::Program,
+                },
+                "title" => Rule::Exclude {
+                    pattern,
+                    field: Field::Title,
+                },
+                kind => return Err(Error::Corrupt(format!("unknown tracking rule: {kind}"))),
+            };
+            settings.rules.push(rule);
+        }
+    }
     let mut tags = vec![settings.tags[0].clone()];
     let mut slots = vec![0];
     let mut complete = found == pt_core::SETTING_NAMES.len();
@@ -735,6 +760,27 @@ fn write_settings(tx: &Transaction<'_>, settings: &Settings) -> rusqlite::Result
     let mut stmt = tx.prepare_cached("INSERT INTO tags (id, name, color) VALUES (?1, ?2, ?3)")?;
     for (i, Tag { name, color }) in settings.tags.iter().enumerate() {
         stmt.execute(params![i as i64, name, color.to_string()])?;
+    }
+    tx.execute("DELETE FROM tracking_rules", [])?;
+    let mut stmt = tx.prepare_cached(
+        "INSERT INTO tracking_rules (position, kind, pattern, replacement) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for (i, rule) in settings.rules.iter().enumerate() {
+        let (kind, pattern, replacement) = match rule {
+            Rule::Rewrite {
+                pattern,
+                replacement,
+            } => ("rewrite", pattern, replacement.as_str()),
+            Rule::Exclude {
+                field: Field::Program,
+                pattern,
+            } => ("program", pattern, ""),
+            Rule::Exclude {
+                field: Field::Title,
+                pattern,
+            } => ("title", pattern, ""),
+        };
+        stmt.execute(params![i as i64, kind, pattern, replacement])?;
     }
     Ok(())
 }
