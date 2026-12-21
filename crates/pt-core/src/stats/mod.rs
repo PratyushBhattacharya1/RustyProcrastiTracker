@@ -14,12 +14,13 @@
 //! * A start time of exactly midnight is shown; the C++ app took a zero minute for none.
 
 pub mod edit;
+pub mod export;
 pub mod graph;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
-use crate::{Date, MAX_TAGS, NodeId, Tree};
+use crate::{Date, Day, MAX_TAGS, NodeId, Tree};
 
 /// Seconds per tag, indexed by tag number.
 pub type TagSeconds = [u64; MAX_TAGS];
@@ -134,21 +135,24 @@ impl Accumulation {
     }
 }
 
-/// Adds up every node's day records within the filter, like the C++ `node::accumulate`:
-/// a node counts its own days if it passes the filter, and everything below it.
-pub fn accumulate(tree: &Tree, filter: &Filter) -> Accumulation {
+/// Which nodes have their own days counted by a [`Filter`], worked out from the root
+/// down.
+struct Counted {
+    /// Every node, parents before their children.
+    order: Vec<NodeId>,
+    /// By node index: the effective tag, inherited from the nearest tagged ancestor.
+    tag: Vec<u8>,
+    /// By node index: whether the node's own days count, going by the tag and whether
+    /// its name or an ancestor's contains the text (C++ `node_is_in_filter`).
+    counts: Vec<bool>,
+}
+
+fn counted(tree: &Tree, filter: &Filter) -> Counted {
     let bound = tree.id_bound();
-    let mut acc = Accumulation {
-        totals: vec![Totals::default(); bound],
-        mix: vec![TagMix::Nothing; bound],
-        mixes: Vec::new(),
-        days: BTreeMap::new(),
-    };
     let order: Vec<NodeId> = tree.descendants(tree.root()).collect();
-    // Inherited along the way down: the effective tag, and whether the node or one of
-    // its ancestors matches the text.
     let mut tag = vec![0u8; bound];
     let mut matches = vec![false; bound];
+    let mut counts = vec![false; bound];
     for &id in &order {
         let node = tree.node(id);
         let (parent_tag, parent_matches) = match node.parent() {
@@ -162,16 +166,39 @@ pub fn accumulate(tree: &Tree, filter: &Filter) -> Accumulation {
             parent_tag
         };
         matches[i] = parent_matches || contains_ignore_ascii_case(node.name(), &filter.text);
-        if !matches[i] || filter.tag.is_some_and(|t| t != tag[i]) {
+        counts[i] = matches[i] && filter.tag.is_none_or(|t| t == tag[i]);
+    }
+    Counted { order, tag, counts }
+}
+
+/// The day records within the filter's dates. A range that ends before it starts (the
+/// date pickers allow one) holds nothing, as in the C++ app.
+fn in_range<'a>(days: &'a [Day], filter: &Filter) -> &'a [Day] {
+    let from = days.partition_point(|d| d.date < filter.first);
+    let to = days.partition_point(|d| d.date <= filter.last).max(from);
+    &days[from..to]
+}
+
+/// Adds up every node's day records within the filter, like the C++ `node::accumulate`:
+/// a node counts its own days if it passes the filter, and everything below it.
+pub fn accumulate(tree: &Tree, filter: &Filter) -> Accumulation {
+    let bound = tree.id_bound();
+    let mut acc = Accumulation {
+        totals: vec![Totals::default(); bound],
+        mix: vec![TagMix::Nothing; bound],
+        mixes: Vec::new(),
+        days: BTreeMap::new(),
+    };
+    let Counted { order, tag, counts } = counted(tree, filter);
+    for &id in &order {
+        let i = id.index();
+        if !counts[i] {
             continue;
         }
-        let days = node.days();
-        let from = days.partition_point(|d| d.date < filter.first);
-        // A range that ends before it starts (the date pickers allow one) holds nothing,
-        // as in the C++ app.
-        let to = days.partition_point(|d| d.date <= filter.last).max(from);
+        let node = tree.node(id);
+        let days = in_range(node.days(), filter);
         let totals = &mut acc.totals[i];
-        for day in &days[from..to] {
+        for day in days {
             totals.seconds += u64::from(day.active_seconds);
             totals.semi_idle_seconds += u64::from(day.semi_idle_seconds);
             totals.keys += u64::from(day.keys);
@@ -182,7 +209,7 @@ pub fn accumulate(tree: &Tree, filter: &Filter) -> Accumulation {
                 u64::from(day.active_seconds);
         }
         if node.children().len() <= 1 {
-            totals.start = days[from..to].last().map(|d| (d.date, d.first_minute));
+            totals.start = days.last().map(|d| (d.date, d.first_minute));
         }
         if totals.seconds > 0 {
             acc.mix[i] = TagMix::One(tag[i]);
@@ -472,7 +499,6 @@ pub fn stats_parent(tree: &Tree, id: NodeId) -> NodeId {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Day;
 
     pub(crate) fn date(s: &str) -> Date {
         s.parse().unwrap()

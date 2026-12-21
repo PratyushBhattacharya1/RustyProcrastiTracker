@@ -127,6 +127,23 @@ pub fn init(conn: &Connection) -> Result<(), Error> {
     }
 }
 
+/// Checks that `conn` is a database this crate can read, without writing anything to
+/// it: unlike [`init`], an empty file isn't set up but refused.
+pub fn check(conn: &Connection) -> Result<(), Error> {
+    let app_id: i64 = conn
+        .pragma_query_value(None, "application_id", |r| r.get(0))
+        .map_err(not_a_database)?;
+    if app_id != APPLICATION_ID {
+        return Err(Error::NotOurs);
+    }
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    match version {
+        SCHEMA_VERSION => Ok(()),
+        v if v > SCHEMA_VERSION => Err(Error::NewerSchema(v)),
+        _ => Err(Error::NotOurs),
+    }
+}
+
 /// A file that isn't SQLite at all fails on its first read.
 fn not_a_database(e: rusqlite::Error) -> Error {
     match e.sqlite_error_code() {

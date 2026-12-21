@@ -92,6 +92,28 @@ impl App {
         }
     }
 
+    /// Adds another database's tree to this one (C++ `mergedb`). The other one is culled
+    /// first, with this database's culling setting, as the C++ app culls a database it
+    /// loads to merge; its own settings and tags are left out. The next save writes it.
+    pub fn merge_in(&mut self, mut other: Database) {
+        other.tree.cull(self.db.settings.cull_seconds);
+        self.db.tree.merge_tree(&other.tree);
+    }
+
+    /// Whether `path` is the database file this copy of the app has open, or one of the
+    /// files SQLite keeps beside it.
+    pub fn is_own_database(&self, path: &Path) -> bool {
+        let Ok(path) = path.canonicalize() else {
+            return false;
+        };
+        let own = self.data_dir.join(pt_store::DB_FILE);
+        ["", "-journal", "-wal", "-shm"].iter().any(|suffix| {
+            let mut name = own.clone().into_os_string();
+            name.push(suffix);
+            Path::new(&name).canonicalize().is_ok_and(|p| p == path)
+        })
+    }
+
     /// The sample timer fired: save if it is time, and ask for a sample.
     pub fn tick(&mut self) {
         let now = tick_ms();

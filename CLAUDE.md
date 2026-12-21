@@ -47,6 +47,13 @@ Tools, after `cargo build --release`:
   of a whole app build. With no `-Exe` it builds and measures the C++ baseline
   (`bench\build-cpp-baseline.ps1`, needs MSBuild). `bench/data/` is generated and gitignored.
 
+`installer\build-installer.ps1` builds the Windows installer into `target\installer\` (it
+needs NSIS 3; CI's `installer` job builds it and uploads it). Never run the installer on a
+machine with a real install: it replaces the C++ app in place.
+
+`docs/m1-parity.md` maps every C++ feature to the Rust code and lists the deliberate
+differences; keep it current when behaviour changes.
+
 See `bench/README.md` for what each benchmark measures. Leave the machine idle while one runs:
 input and focus changes skew the numbers.
 
@@ -55,7 +62,7 @@ input and focus changes skew the numbers.
 | Crate | Role |
 |---|---|
 | `pt-core` | The data model: `Database { settings, tree }`, `Tree`, `Day`, `Date`, `Settings`, sample splitting, and what the statistics window shows and edits (`stats`). No platform or storage code. |
-| `pt-store` | The SQLite file, `.PT` import and export, and the `pt-db` tool. |
+| `pt-store` | The SQLite file, `.PT` import and export, reading other databases to merge and writing exports (`files`), and the `pt-db` tool. |
 | `pt-legacy` | The `.PT` format (reads versions 1 to 14, writes 14) and a model of the C++ app's load-time culling. |
 | `pt-gen` | Synthetic databases for tests and benchmarks. |
 | `pt-bench` | Windows-only harness that drives an app build through Win32 messages. |

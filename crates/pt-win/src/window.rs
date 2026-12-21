@@ -24,7 +24,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::app::{self, App};
 use crate::util::{instance, resource};
-use crate::{dialogs, stats};
+use crate::{dialogs, exports, stats};
 
 /// The tray icon's notifications.
 pub const WM_TRAY: u32 = WM_USER + 1;
@@ -40,6 +40,9 @@ pub const WM_WARN: u32 = WM_APP + 3;
 pub const CMD_STATS: u16 = u16::from_be_bytes(*b"ST");
 pub const CMD_SETTINGS: u16 = u16::from_be_bytes(*b"AS");
 pub const CMD_ABOUT: u16 = u16::from_be_bytes(*b"AB");
+pub const CMD_EXPORT_HTML: u16 = u16::from_be_bytes(*b"EH");
+pub const CMD_EXPORT_VIEW: u16 = u16::from_be_bytes(*b"EF");
+pub const CMD_MERGE: u16 = u16::from_be_bytes(*b"MD");
 pub const CMD_EXIT: u16 = u16::from_be_bytes(*b"EX");
 
 /// Takes a sample.
@@ -257,6 +260,9 @@ fn command(window: HWND, id: u16) -> bool {
         CMD_STATS => stats::show(window),
         CMD_SETTINGS => dialogs::settings(window),
         CMD_ABOUT => dialogs::about(window),
+        CMD_EXPORT_HTML => exports::export_html(window),
+        CMD_EXPORT_VIEW => exports::export_view(window),
+        CMD_MERGE => exports::merge(window),
         CMD_EXIT => {
             // SAFETY: our own window; the message loop ends when it is gone.
             let _ = unsafe { DestroyWindow(window) };
@@ -275,6 +281,9 @@ fn show_menu(window: HWND) {
         for (id, text) in [
             (CMD_STATS, w!("View Statistics..")),
             (CMD_SETTINGS, w!("Advanced Settings..")),
+            (CMD_EXPORT_HTML, w!("Export HTML (view)..")),
+            (CMD_EXPORT_VIEW, w!("Export database (view) ..")),
+            (CMD_MERGE, w!("Merge in database..")),
             (CMD_ABOUT, w!("About..")),
             (CMD_EXIT, w!("Exit")),
         ] {

@@ -9,12 +9,13 @@
 //! [`open_or_import`] is how the app starts: it opens `db.sqlite`, or creates it from
 //! the C++ app's `db.PT` in the same folder the first time (leaving `db.PT` alone), or
 //! starts empty. [`backup`] keeps a copy of the database for each day the app runs, and
-//! restores one.
+//! restores one. [`files`] reads other databases to merge in and writes exports.
 //!
 //! The schema is in [`schema`]. Besides the tables the app reads, it has two views for
 //! querying by hand: `node_paths` and `day_records`.
 
 pub mod backup;
+pub mod files;
 pub mod legacy;
 pub mod schema;
 
@@ -30,6 +31,7 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 
+pub use files::{export_database, read_database};
 pub use legacy::{ExportReport, ImportReport, export_legacy, import_legacy};
 
 /// The database file the app keeps in its data folder.
