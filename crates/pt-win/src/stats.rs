@@ -111,6 +111,9 @@ const WM_GRAPH_RESIZED: u32 = WM_APP + 1;
 /// Posted to the dialog when a tree painted while the state was busy, so its bars got
 /// left out.
 const WM_REPAINT_TREES: u32 = WM_APP + 2;
+/// Posted to the dialog when the tag whose index is in `wparam` got renamed while the
+/// state was busy, so the tag lists still show its old name.
+const WM_SHOW_TAG_NAME: u32 = WM_APP + 3;
 
 const BAR_CLICK_PROMPT: &str = "Click a bar in the graph...";
 /// Pixels, at 96 dots per inch, between controls.
@@ -331,6 +334,14 @@ extern "system" fn dialog_proc(
                 invalidate(s.tree);
                 invalidate(s.period_tree);
             });
+            1
+        }
+        WM_SHOW_TAG_NAME => {
+            let index = wparam.0;
+            let name = app::with(|app| app.settings().tags.get(index).map(|t| t.name.clone()));
+            if let Some(Some(name)) = name {
+                with(|s| s.show_tag_name(index, &name));
+            }
             1
         }
         WM_DESTROY => {
@@ -1000,7 +1011,7 @@ unsafe fn notify(dialog: HWND, lparam: LPARAM) -> isize {
                 )
             };
             if let Ok(index) = usize::try_from(index) {
-                rename_tag(index, name);
+                rename_tag(dialog, index, name);
             }
             0
         }
@@ -1051,14 +1062,16 @@ fn tree_key(dialog: HWND, key: u16) -> isize {
     0
 }
 
-fn rename_tag(index: usize, mut name: String) {
+/// Renames a tag once its label edit ended. The notification asks the list to keep its
+/// old label, which is right if the name got cut short, so the name that was kept goes
+/// in by hand. The edit ends wherever the focus moves, which can be while the state is
+/// busy with another message, and then that has to wait until it isn't.
+fn rename_tag(dialog: HWND, index: usize, mut name: String) {
     truncate_utf8(&mut name, MAX_TAG_NAME);
     let renamed = app::with(|app| app.rename_tag(index, name.clone()));
-    if renamed == Some(true) {
-        with(|s| {
-            list_set_text(s.tags, index, 0, &name, Some(index as i32));
-            s.show_selected_period();
-        });
+    if renamed == Some(true) && with(|s| s.show_tag_name(index, &name)).is_none() {
+        // SAFETY: posts to our own dialog.
+        let _ = unsafe { PostMessageW(Some(dialog), WM_SHOW_TAG_NAME, WPARAM(index), LPARAM(0)) };
     }
 }
 
@@ -1663,6 +1676,12 @@ impl Stats {
                 None,
             );
         }
+    }
+
+    /// Puts a tag's new name in the tag list, and in the one beside the graph.
+    fn show_tag_name(&self, index: usize, name: &str) {
+        list_set_text(self.tags, index, 0, name, Some(index as i32));
+        self.show_selected_period();
     }
 
     /// Regrouping the same days into longer or shorter bars keeps whichever period the

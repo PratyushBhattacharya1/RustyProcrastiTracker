@@ -167,7 +167,9 @@ pub fn accumulate(tree: &Tree, filter: &Filter) -> Accumulation {
         }
         let days = node.days();
         let from = days.partition_point(|d| d.date < filter.first);
-        let to = days.partition_point(|d| d.date <= filter.last);
+        // A range that ends before it starts (the date pickers allow one) holds nothing,
+        // as in the C++ app.
+        let to = days.partition_point(|d| d.date <= filter.last).max(from);
         let totals = &mut acc.totals[i];
         for day in &days[from..to] {
             totals.seconds += u64::from(day.active_seconds);
@@ -704,6 +706,22 @@ mod tests {
         assert_eq!(top_row(&tree, &acc, &view), None);
         assert!(all_rows(&tree, &acc, &view).is_empty());
         assert_eq!(first_day(&tree), Some(date("2026-11-01")));
+    }
+
+    #[test]
+    fn a_range_that_ends_before_it_starts_holds_nothing() {
+        let (tree, [chrome, pr, ..]) = sample();
+        // PR has days on the 1st and the 3rd, and news on the 2nd, between the two ends.
+        let backwards = Filter {
+            first: date("2026-12-03"),
+            last: date("2026-12-01"),
+            ..everything()
+        };
+        let acc = accumulate(&tree, &backwards);
+        assert_eq!(acc.seconds(tree.root()), 0);
+        assert_eq!(acc.seconds(chrome), 0);
+        assert_eq!(acc.totals(pr), Totals::default());
+        assert!(acc.days().is_empty());
     }
 
     #[test]
