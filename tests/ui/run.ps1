@@ -42,10 +42,10 @@ function Find-Control([IntPtr]$Window, [int]$Id) {
     }
 }
 
-function Find-FileNameEdit([IntPtr]$Dialog) {
+function Find-FileNameEdit([IntPtr]$Dialog, [string]$DefaultName = "") {
     try {
         Wait-For 'the filename field' {
-            $field = [Ui]::FileNameEdit($Dialog)
+            $field = [Ui]::FileNameEdit($Dialog, $DefaultName)
             if ($field -ne [IntPtr]::Zero) { $field }
         }
     }
@@ -69,13 +69,19 @@ function Select-Combo([IntPtr]$Window, [int]$Id, [int]$Index) {
     [Ui]::Post($Window, [Ui]::Command, (9 -shl 16) -bor $Id, $combo)
 }
 
-function Save-Export([int]$Command, [string]$Title, [string]$Path) {
+function Submit-FileDialog([IntPtr]$Dialog, [IntPtr]$Edit, [string]$Path) {
+    [Ui]::Activate($Dialog)
+    [Ui]::Text($Edit, $Path)
+    if ([Ui]::ReadText($Edit) -ne $Path) { throw 'The filename field did not keep the requested path' }
+    [Ui]::Post((Find-Control $Dialog 1), [Ui]::Click, 0, [IntPtr]::Zero)
+    Close-Wait $Dialog
+}
+
+function Save-Export([int]$Command, [string]$Title, [string]$DefaultName, [string]$Path) {
     [Ui]::Post($main, [Ui]::Command, $Command, [IntPtr]::Zero)
     $save = Find-Window '#32770' $Title
-    [Ui]::Text((Find-FileNameEdit $save), $Path)
-    [Ui]::Post($save, [Ui]::Command, 1, (Find-Control $save 1))
-    Close-Wait $save
-    [void](Wait-For 'the export file' { Test-Path -LiteralPath $Path -PathType Leaf })
+    Submit-FileDialog $save (Find-FileNameEdit $save $DefaultName) $Path
+    [void](Wait-For "the $(Split-Path -Leaf $Path) export file" { Test-Path -LiteralPath $Path -PathType Leaf })
     [void][Ui]::Send($main, 0, 0, [IntPtr]::Zero) # Wait for the export handler to finish.
 }
 
@@ -165,21 +171,19 @@ try {
     Write-Host 'HTML and SQLite exports keep the filtered view'
     $html = Join-Path $scratch 'view.html'
     $sqlite = Join-Path $scratch 'view.sqlite'
-    Save-Export 0x4548 'Save Exported HTML File As...' $html # EH
+    Save-Export 0x4548 'Save Exported HTML File As...' 'procrastitracker_report.html' $html # EH
     $page = [IO.File]::ReadAllText($html)
     if (-not $page.Contains($visible) -or $page.Contains($filtered)) {
         throw 'HTML export did not contain the filtered view'
     }
-    Save-Export 0x4546 'Save Exported Database View As...' $sqlite # EF
+    Save-Export 0x4546 'Save Exported Database View As...' 'exported_view.sqlite' $sqlite # EF
     Run-Tool $python @($dbScript, 'export', $sqlite)
 
     Write-Host 'Merge a .PT file and a SQLite file from the open dialog'
     foreach ($path in @($mergePt, $mergeSqlite)) {
         [Ui]::Post($main, [Ui]::Command, 0x4D44, [IntPtr]::Zero) # MD
         $open = Find-Window '#32770' 'Merge Database File Into Current Database...'
-        [Ui]::Text((Find-FileNameEdit $open), $path)
-        [Ui]::Post($open, [Ui]::Command, 1, (Find-Control $open 1))
-        Close-Wait $open
+        Submit-FileDialog $open (Find-FileNameEdit $open) $path
     }
     [void][Ui]::Send($main, 0, 0, [IntPtr]::Zero)
     Run-Tool $python @($dbScript, 'merge', $db, $mergeSqlite)

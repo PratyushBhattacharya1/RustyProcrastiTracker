@@ -8,6 +8,7 @@ using Accessibility;
 public static class Ui
 {
     public const uint Command = 0x0111;
+    public const uint Click = 0x00F5;
 
     public const uint SetText = 0x000C;
     public const uint QueryEndSession = 0x0011;
@@ -24,6 +25,7 @@ public static class Ui
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr window);
     [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
     [DllImport("user32.dll")] private static extern bool EnumWindows(VisitWindow visit, IntPtr arg);
@@ -81,18 +83,23 @@ public static class Ui
         return children;
     }
 
-    public static IntPtr FileNameEdit(IntPtr dialog)
+    public static IntPtr FileNameEdit(IntPtr dialog, string defaultName)
     {
-        // The shell can nest the filename control inside another dialog.
+        var edits = new List<IntPtr>();
         foreach (var child in Descendants(dialog)) {
-            int id = GetDlgCtrlID(child);
-            if (id == 0x47C) {
-                foreach (var field in Descendants(child))
-                    if (ClassName(field) == "Edit" && IsWindowVisible(field)) return field;
+            if (!IsWindowVisible(child) || ClassName(child) != "Edit") continue;
+            if (!String.IsNullOrEmpty(defaultName)) {
+                if (ReadText(child) == defaultName) return child;
+            } else {
+                edits.Add(child);
             }
-            if ((id == 0x3E9 || id == 0x480) && ClassName(child) == "Edit" &&
-                IsWindowVisible(child)) return child;
         }
+        foreach (var field in edits) {
+            for (IntPtr parent = GetParent(field); parent != IntPtr.Zero && parent != dialog; parent = GetParent(parent))
+                if (GetDlgCtrlID(parent) == 0x47C) return field;
+        }
+        foreach (var field in edits)
+            if (GetDlgCtrlID(field) == 0x480 || GetDlgCtrlID(field) == 0x3E9) return field;
         return IntPtr.Zero;
     }
 
@@ -135,6 +142,16 @@ public static class Ui
         IntPtr input = Marshal.StringToHGlobalUni(text);
         try { Send(window, SetText, 0, input); }
         finally { Marshal.FreeHGlobal(input); }
+    }
+
+    public static string ReadText(IntPtr window)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(1024);
+        try {
+            int length = Send(window, 0x000D, 512, buffer).ToInt32(); // WM_GETTEXT
+            return Marshal.PtrToStringUni(buffer, length);
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
     }
 
     private static IAccessible Accessible(IntPtr window)
