@@ -73,7 +73,7 @@ impl Rules {
         for (i, rule) in rules.iter().enumerate() {
             let pattern = rule.pattern();
             if pattern.is_empty() {
-                return Err(format!("Rule {} needs a regular expression.", i + 1));
+                return Err(format!("Rule {} needs a pattern.", i + 1));
             }
             if matches!(rule, Rule::Tag { slot: 0, .. }) {
                 return Err(format!("Rule {} needs a tag.", i + 1));
