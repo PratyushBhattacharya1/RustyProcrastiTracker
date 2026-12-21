@@ -5,11 +5,12 @@ ProcrastiTracker
 >
 > - **Milestone 1:** a Windows port at feature parity with upstream commit `6400c8f`,
 >   storing data in SQLite and importing existing `.PT` databases.
-> - **Milestone 2:** upstream's open issues and TODOs.
+> - **Milestone 2:** upstream's open issues and its [TODO list](docs/TODO.txt).
 > - **Milestone 3:** Linux and macOS, more browsers, and data interop.
 >
 > Each milestone is benchmarked against the C++ app; see [`bench/`](bench/README.md).
-> The C++ sources below stay as the reference until the port reaches parity.
+> This branch holds only the Rust code. The C++ sources are on `master` (upstream commit
+> `6400c8f`), and the text after this box is upstream's description of the C++ app.
 >
 > | Rust crate | Purpose |
 > |---|---|
@@ -41,24 +42,6 @@ tree-database that allows you to view statistics on your computer use.
 
 For more information on how it works, see
 [http://strlen.com/procrastitracker/](<http://strlen.com/procrastitracker/>)
-
-Building
---------
-
-Use the included project files (in the `procastitracker` directory) for Visual
-Studio 2015 (the free Community Edition works fine). This is not a portable
-application, sorry, see below.
-
-Distributing
-------------
-
-To create an installer, first make sure a Release mode build produced an
-executable in the `PT` directory. Delete any other build cruft Visual Studio may
-have generated there.
-
-Create an installer script using `pt.nsi` (right click -\> Compile NSIS Script).
-This needs [NSIS](<http://nsis.sourceforge.net/Main_Page>) installed.
-Alternatively just zip up the `PT` directory.
 
 Source code
 -----------

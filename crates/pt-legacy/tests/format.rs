@@ -1,4 +1,4 @@
-//! Checks the reader against hand-built bytes laid out as `PT/file_format.txt` and the
+//! Checks the reader against hand-built bytes laid out as `docs/file_format.txt` and the
 //! C++ `load()`/`save()` describe them, and the writer against the reader.
 
 use pt_legacy::compare::{CompareOptions, compare};

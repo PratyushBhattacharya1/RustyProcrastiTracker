@@ -4,7 +4,7 @@
 //! The file is a gzip stream holding little-endian fields: a header (version, magic,
 //! tags, view settings, preferences) followed by the root of a tree of nodes. Each
 //! node has a name, a tag, a hidden flag, one record per day it was used, and its
-//! children. See `PT/file_format.txt` and `src/nodedb.h` in the C++ sources.
+//! children. See `docs/file_format.txt` and `src/nodedb.h` in the C++ sources.
 //!
 //! This crate only knows the format. The one piece of behaviour it also models is
 //! [`cull::apply_load_culling`], because the C++ app changes the tree that way every
