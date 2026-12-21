@@ -159,7 +159,9 @@ try {
     $tree = Find-Control $stats 1000
     $tabs = Find-Control $stats 1042
     $period = Find-Control $stats 1043
-    $visible = 'UI fixture visible'
+    # Windows PowerShell 5.1 reads BOM-less scripts using the current code page.
+    $search = -join ([char[]](0x0441, 0x0435, 0x0431, 0x0435)) # Lowercase Cyrillic.
+    $visible = "UI fixture $($search.ToUpperInvariant())"
     $filtered = 'UI fixture filtered'
     [void](Wait-For 'both fixture rows' {
         [Ui]::VisibleTreeRows($tree, $visible) -eq 1 -and [Ui]::VisibleTreeRows($tree, $filtered) -eq 1
@@ -176,8 +178,8 @@ try {
     })
     Select-Combo $stats 1039 10 # All Time
     [void](Wait-For 'All Time to restore historical rows' { [Ui]::VisibleTreeRows($tree, $visible) -eq 1 })
-    [Ui]::Text((Find-Control $stats 1019), $visible)
-    [void](Wait-For 'the text filter to keep one fixture row' {
+    [Ui]::Text((Find-Control $stats 1019), $search)
+    [void](Wait-For 'the Unicode text filter to keep one fixture row' {
         [Ui]::VisibleTreeRows($tree, $visible) -eq 1 -and [Ui]::VisibleTreeRows($tree, $filtered) -eq 0
     })
     [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
