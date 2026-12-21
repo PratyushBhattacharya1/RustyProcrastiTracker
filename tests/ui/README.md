@@ -2,7 +2,7 @@
 
 Run these on a Windows desktop you can leave alone briefly. The test takes focus, opens
 two synthetic away prompts and several file dialogs, and adds a tray icon until it exits.
-It needs Windows PowerShell 5.1 and Python 3 with its standard SQLite module.
+It needs Windows PowerShell 5.1 and Python 3.10 or later with its standard SQLite module.
 
 ```powershell
 cargo build --locked -p pt-win -p pt-gen -p pt-store --bins
