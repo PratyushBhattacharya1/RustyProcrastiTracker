@@ -71,6 +71,27 @@ impl App {
         &self.db.settings
     }
 
+    pub fn db(&self) -> &Database {
+        &self.db
+    }
+
+    /// The database, for the statistics window's edits. The tree records what changes,
+    /// so the next autosave writes it.
+    pub fn db_mut(&mut self) -> &mut Database {
+        &mut self.db
+    }
+
+    /// Renames a tag. Returns whether there is such a tag.
+    pub fn rename_tag(&mut self, index: usize, name: String) -> bool {
+        match self.db.settings.tags.get_mut(index) {
+            Some(tag) => {
+                tag.name = name;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The sample timer fired: save if it is time, and ask for a sample.
     pub fn tick(&mut self) {
         let now = tick_ms();

@@ -11,7 +11,7 @@ With no -Exe it benchmarks the C++ baseline (building it first if needed) and ch
 that what the C++ app saves still matches the input. -ExtraArgs passes more options to
 pt-bench; for the Rust app:
 
-    -ExtraArgs --data-file, db.sqlite, --reuse-data, --no-stats-window
+    -ExtraArgs --data-file, db.sqlite, --reuse-data
 
 Don't use the computer while it runs: input wakes the app's sampling and hooks, which
 shows up in the idle numbers. The benchmark copy opens its statistics window a few

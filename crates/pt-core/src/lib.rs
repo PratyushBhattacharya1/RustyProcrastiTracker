@@ -18,6 +18,7 @@ pub mod date;
 mod day;
 mod settings;
 pub mod split;
+pub mod stats;
 pub mod track;
 mod tree;
 

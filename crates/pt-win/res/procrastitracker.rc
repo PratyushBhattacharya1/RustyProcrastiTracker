@@ -1,5 +1,6 @@
 // Resources of the Rust app, copied from procrastitracker/procrastitracker.rc (upstream
-// commit 6400c8f) without its unused bitmap, plus the application manifest.
+// commit 6400c8f) without its unused bitmap, plus the application manifest and the input
+// box (which the C++ app builds in code, in src/inputdlg.cpp).
 //
 #include "resource.h"
 
@@ -82,6 +83,17 @@ BEGIN
     COMBOBOX        IDC_COMBO2,7,20,127,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     CONTROL         "Normalized",IDC_CHECK_NORMALIZED,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,7,37,127,10
     LTEXT           "Click a bar in the graph...",IDC_STATICHO,7,50,127,8
+END
+
+IDD_INPUTBOX DIALOGEX 0, 0, 231, 72
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Input"
+FONT 9, "Segoe UI", 400, 0, 0x0
+BEGIN
+    LTEXT           "",IDC_INPUT_PROMPT,7,7,217,18
+    EDITTEXT        IDC_INPUT_TEXT,7,29,217,14,ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "OK",IDOK,120,51,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,174,51,50,14
 END
 
 IDD_PROPPAGE_MEDIUM DIALOGEX 0, 0, 249, 168

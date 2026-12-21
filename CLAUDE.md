@@ -54,12 +54,12 @@ input and focus changes skew the numbers.
 
 | Crate | Role |
 |---|---|
-| `pt-core` | The data model: `Database { settings, tree }`, `Tree`, `Day`, `Date`, `Settings`, sample splitting. No platform or storage code. |
+| `pt-core` | The data model: `Database { settings, tree }`, `Tree`, `Day`, `Date`, `Settings`, sample splitting, and what the statistics window shows and edits (`stats`). No platform or storage code. |
 | `pt-store` | The SQLite file, `.PT` import and export, and the `pt-db` tool. |
 | `pt-legacy` | The `.PT` format (reads versions 1 to 14, writes 14) and a model of the C++ app's load-time culling. |
 | `pt-gen` | Synthetic databases for tests and benchmarks. |
 | `pt-bench` | Windows-only harness that drives an app build through Win32 messages. |
-| `pt-win` | The Windows app, `procrastitracker.exe`. Win32 code only; the tracking rules it applies are in `pt_core::track`. |
+| `pt-win` | The Windows app, `procrastitracker.exe`. Win32 code only: the tracking rules it applies are in `pt_core::track`, and the statistics window's totals, rows, graph and edits in `pt_core::stats`. |
 
 How data flows, which takes several files to see:
 
@@ -87,8 +87,10 @@ How data flows, which takes several files to see:
   hook thread runs the low-level keyboard and mouse hooks and posts `WM_AWAY` when input resumes
   after a pause. The sampler thread looks at the foreground window (process, title, and the
   address bar through UI Automation, which can block for a while) and posts `WM_SAMPLED`. A
-  controller thread polls XInput while that setting is on. Nothing that runs a message loop
-  (dialog, menu, message box) may run while `App` is borrowed.
+  controller thread polls XInput while that setting is on. The statistics window keeps its
+  state in a second thread-local, `stats::STATS`. Nothing that runs a message loop (dialog,
+  menu, message box) may run while `App` or `STATS` is borrowed; a message that arrives
+  while one is borrowed finds it busy and is skipped or posted again.
 - **Differences from C++** are deliberate and documented on the method that differs, for example
   `Tree::merge_into` keeps tags.
 

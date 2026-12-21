@@ -1,6 +1,7 @@
-//! The dialogs: Advanced Settings, the away question and About. Their layouts are the
-//! C++ app's, in `res/procrastitracker.rc`; their behaviour follows `src/prefview.h`,
-//! `src/away.h` and the About box in `src/procrastitracker.cpp`.
+//! The dialogs: Advanced Settings, the away question, About and the input box. Their
+//! layouts are the C++ app's, in `res/procrastitracker.rc`; their behaviour follows
+//! `src/prefview.h`, `src/away.h`, the About box in `src/procrastitracker.cpp` and
+//! `src/inputdlg.cpp`.
 
 use std::cell::Cell;
 use std::thread::LocalKey;
@@ -8,14 +9,15 @@ use std::thread::LocalKey;
 use pt_core::track::away_text;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::{
-    BST_CHECKED, BST_UNCHECKED, CheckDlgButton, IsDlgButtonChecked,
+    BST_CHECKED, BST_UNCHECKED, CheckDlgButton, EM_SETSEL, IsDlgButtonChecked,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateDialogParamW, DLGPROC, DestroyWindow, DialogBoxParamW, EndDialog, GWLP_USERDATA,
     GetDlgItem, GetDlgItemTextW, GetWindowLongPtrW, GetWindowTextW, HWND_TOPMOST, ICON_BIG,
     ICON_SMALL, IDCANCEL, IDOK, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetDlgItemTextW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WM_COMMAND, WM_DESTROY, WM_INITDIALOG,
-    WM_SETICON,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, WM_COMMAND, WM_DESTROY,
+    WM_INITDIALOG, WM_SETICON,
 };
 use windows::core::HSTRING;
 
@@ -26,6 +28,9 @@ use crate::window::icon;
 const IDD_AWAY: u16 = 102;
 const IDD_ABOUT: u16 = 103;
 const IDD_SETTINGS: u16 = 106;
+const IDD_INPUT: u16 = 108;
+const IDC_INPUT_PROMPT: i32 = 1047;
+const IDC_INPUT_TEXT: i32 = 1048;
 /// The first static text of a dialog: the question in the away dialog.
 const IDC_STATIC: i32 = -1;
 /// The version line in the About box.
@@ -97,7 +102,7 @@ fn modal(owner: HWND, template: u16, proc: DLGPROC, open: &'static LocalKey<Cell
 }
 
 /// Starts a dialog: gives it the app's icon and brings it to the front.
-fn opened(dialog: HWND, open: &'static LocalKey<Cell<HWND>>) {
+pub fn opened(dialog: HWND, open: &'static LocalKey<Cell<HWND>>) {
     open.set(dialog);
     // SAFETY: plain messages to a dialog that exists.
     unsafe {
@@ -187,13 +192,90 @@ extern "system" fn settings_proc(dialog: HWND, message: u32, wparam: WPARAM, _: 
 
 /// The number at the start of `text`, like C's `atoi` for the digits a number box
 /// allows: 0 if there is none, and as large as fits if there are too many.
-fn leading_number(text: &str) -> u32 {
+pub fn leading_number(text: &str) -> u32 {
     text.trim_start()
         .bytes()
         .take_while(u8::is_ascii_digit)
         .fold(0u32, |n, digit| {
             n.saturating_mul(10).saturating_add(u32::from(digit - b'0'))
         })
+}
+
+/// What the input box shows, and what was typed into it.
+struct Input<'a> {
+    title: &'a str,
+    prompt: &'a str,
+    text: String,
+    ok: bool,
+}
+
+/// Asks for a line of text, starting with `initial`. Returns `None` if the user
+/// cancelled.
+pub fn input(owner: HWND, title: &str, prompt: &str, initial: &str) -> Option<String> {
+    let mut input = Input {
+        title,
+        prompt,
+        text: initial.to_owned(),
+        ok: false,
+    };
+    // SAFETY: the template is a resource of this executable and the procedure one of its
+    // functions. `input` outlives the dialog, which keeps a pointer to it.
+    unsafe {
+        DialogBoxParamW(
+            Some(instance()),
+            resource(IDD_INPUT),
+            Some(owner),
+            Some(input_proc),
+            LPARAM(&mut input as *mut Input as isize),
+        )
+    };
+    input.ok.then_some(input.text)
+}
+
+extern "system" fn input_proc(dialog: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> isize {
+    match message {
+        WM_INITDIALOG => {
+            // SAFETY: `input` passed this a pointer to its Input, which outlives the
+            // dialog.
+            let input = unsafe {
+                SetWindowLongPtrW(dialog, GWLP_USERDATA, lparam.0);
+                &*(lparam.0 as *const Input)
+            };
+            // SAFETY: the string outlives the call.
+            let _ = unsafe { SetWindowTextW(dialog, &HSTRING::from(input.title)) };
+            set_text(dialog, IDC_INPUT_PROMPT, input.prompt);
+            set_text(dialog, IDC_INPUT_TEXT, &input.text);
+            // SAFETY: a control of this dialog.
+            unsafe {
+                if let Ok(edit) = GetDlgItem(Some(dialog), IDC_INPUT_TEXT) {
+                    SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                    let _ = SetFocus(Some(edit));
+                }
+            }
+            // The focus was set here.
+            0
+        }
+        WM_COMMAND => {
+            let id = command_id(wparam);
+            if id == IDOK.0 {
+                let mut text = [0u16; 256];
+                // SAFETY: text is a valid buffer of the length passed; the pointer in the
+                // dialog's user data is the Input `input` passed.
+                unsafe {
+                    GetDlgItemTextW(dialog, IDC_INPUT_TEXT, &mut text);
+                    let input = &mut *(GetWindowLongPtrW(dialog, GWLP_USERDATA) as *mut Input);
+                    input.text = from_wide(&text);
+                    input.ok = true;
+                }
+            }
+            if id == IDOK.0 || id == IDCANCEL.0 {
+                // SAFETY: ends this dialog.
+                let _ = unsafe { EndDialog(dialog, id as isize) };
+            }
+            1
+        }
+        _ => 0,
+    }
 }
 
 extern "system" fn about_proc(dialog: HWND, message: u32, wparam: WPARAM, _: LPARAM) -> isize {

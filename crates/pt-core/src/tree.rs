@@ -276,6 +276,12 @@ impl Tree {
         self.live
     }
 
+    /// One more than the largest [`NodeId::index`] the tree has handed out, for side
+    /// tables indexed by node. Nodes added later get bigger indexes.
+    pub fn id_bound(&self) -> usize {
+        self.nodes.len()
+    }
+
     /// The node, or `None` if it was removed (or belongs to a bigger tree).
     pub fn get(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(id.index())?.as_ref()
@@ -449,6 +455,21 @@ impl Tree {
         let day = days.remove(i);
         self.changes.day_removed(id, date);
         Some(day)
+    }
+
+    /// Changes each of the node's day records with `f`, which must leave their dates
+    /// alone.
+    pub fn update_days(&mut self, id: NodeId, mut f: impl FnMut(&mut Day)) {
+        let mut dates = Vec::new();
+        for day in &mut self.node_mut(id).days {
+            let date = day.date;
+            f(day);
+            assert_eq!(day.date, date, "update_days changed a record's date");
+            dates.push(date);
+        }
+        for date in dates {
+            self.changes.day(id, date);
+        }
     }
 
     pub fn set_tag(&mut self, id: NodeId, tag: u8) {
