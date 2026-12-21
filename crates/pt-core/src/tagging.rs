@@ -115,8 +115,11 @@ mod tests {
             &Filter {
                 first: date,
                 last: date,
-                tag: Some(kept - 1),
-                text: String::new(),
+                tags: crate::stats::TagFilter {
+                    include: [kept - 1].into(),
+                    ..Default::default()
+                },
+                ..Filter::default()
             },
         );
         assert_eq!(acc.tags(parent).collect::<Vec<_>>(), [(kept - 1, 500)]);

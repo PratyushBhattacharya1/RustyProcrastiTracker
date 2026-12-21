@@ -13,6 +13,7 @@
 //! itself.
 
 mod dialog;
+mod filters;
 mod menu;
 mod tags;
 mod time_view;
@@ -74,8 +75,7 @@ pub fn view_filter(tree: &Tree) -> Filter {
         Filter {
             first: stats::first_day(tree).map_or(today, |d| d.min(today)),
             last: today,
-            tag: None,
-            text: String::new(),
+            ..Filter::default()
         }
     })
 }
@@ -180,6 +180,7 @@ struct Stats {
     period_combo: HWND,
     normalized_check: HWND,
     period_label: HWND,
+    clear_graph_focus: HWND,
     quick: HWND,
     start_picker: HWND,
     end_picker: HWND,
@@ -198,6 +199,7 @@ struct Stats {
     /// What a shift click or shift arrow extends the selection from.
     anchor: Option<NodeId>,
 
+    graph_node: Option<NodeId>,
     bars: Vec<Bar>,
     period: Period,
     normalized: bool,

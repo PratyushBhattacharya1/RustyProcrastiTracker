@@ -166,6 +166,9 @@ Milestone 2 stores a variable number of tags in SQLite and matches their names w
 merging databases. The default untagged slot remains in the first position. Legacy
 `.PT` exports keep the first fifteen slots, so use SQLite to retain every tag.
 
+Statistics Filters can include and exclude tags, limit the view to a program, and
+exclude hidden branches from totals and graphs. Time View can focus on one branch.
+
 Installer:
 
 21. **The installer is for 64-bit Windows 10 and newer,** and a new install goes to

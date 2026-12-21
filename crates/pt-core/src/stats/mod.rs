@@ -17,7 +17,7 @@ pub mod edit;
 pub mod export;
 pub mod graph;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 
 use caseless::{Caseless, default_case_fold_str};
@@ -48,10 +48,57 @@ pub struct Filter {
     /// The first and the last day counted.
     pub first: Date,
     pub last: Date,
-    /// Only nodes with this tag, going by [`Tree::effective_tag`].
-    pub tag: Option<usize>,
+    pub tags: TagFilter,
+    /// Limit the view to this top-level program and its descendants.
+    pub program: Option<NodeId>,
+    /// An additional subtree restriction, used by Time View.
+    pub subtree: Option<NodeId>,
+    /// Whether to omit hidden subtrees from totals and the graph.
+    pub exclude_hidden: bool,
     /// Only nodes whose name, or an ancestor's, contains this after Unicode case folding.
     pub text: String,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Self {
+            first: Date::MIN,
+            last: Date::MAX,
+            tags: TagFilter::default(),
+            program: None,
+            subtree: None,
+            exclude_hidden: false,
+            text: String::new(),
+        }
+    }
+}
+
+/// Tag rules on effective tags, including inherited tags. An empty include set
+/// includes all tags. Exclusion wins when the same tag appears in both sets.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TagFilter {
+    pub include: BTreeSet<usize>,
+    pub exclude: BTreeSet<usize>,
+}
+
+impl TagFilter {
+    fn counts(&self, tag: usize) -> bool {
+        (self.include.is_empty() || self.include.contains(&tag)) && !self.exclude.contains(&tag)
+    }
+
+    /// Renumbers selections along with the tag catalog after a deletion.
+    pub fn remove_slot(&mut self, deleted: usize) {
+        for tags in [&mut self.include, &mut self.exclude] {
+            *tags = tags
+                .iter()
+                .filter_map(|&tag| match tag.cmp(&deleted) {
+                    std::cmp::Ordering::Less => Some(tag),
+                    std::cmp::Ordering::Equal => None,
+                    std::cmp::Ordering::Greater => Some(tag - 1),
+                })
+                .collect();
+        }
+    }
 }
 
 /// How a node's time splits up by tag, kept compact: most nodes have one tag.
@@ -155,10 +202,18 @@ struct Counted {
 }
 
 fn counted(tree: &Tree, filter: &Filter) -> Counted {
+    #[derive(Clone, Copy, Default)]
+    struct PathMatch {
+        text: bool,
+        program: bool,
+        subtree: bool,
+        hidden: bool,
+    }
+
     let bound = tree.id_bound();
     let order: Vec<NodeId> = tree.descendants(tree.root()).collect();
     let mut tag = vec![0; bound];
-    let mut matches = vec![false; bound];
+    let mut matches = vec![PathMatch::default(); bound];
     let mut counts = vec![false; bound];
     let needle = default_case_fold_str(&filter.text);
     let mut folded_name = String::new();
@@ -166,7 +221,7 @@ fn counted(tree: &Tree, filter: &Filter) -> Counted {
         let node = tree.node(id);
         let (parent_tag, parent_matches) = match node.parent() {
             Some(p) => (tag[p.index()], matches[p.index()]),
-            None => (0, false),
+            None => (0, PathMatch::default()),
         };
         let i = id.index();
         tag[i] = if node.tag() != 0 {
@@ -174,7 +229,7 @@ fn counted(tree: &Tree, filter: &Filter) -> Counted {
         } else {
             parent_tag
         };
-        matches[i] = parent_matches
+        let text = parent_matches.text
             || needle.is_empty()
             || if node.name().is_ascii() {
                 contains_ignore_ascii_case(node.name(), &needle)
@@ -183,7 +238,18 @@ fn counted(tree: &Tree, filter: &Filter) -> Counted {
                 folded_name.extend(node.name().chars().default_case_fold());
                 folded_name.contains(&needle)
             };
-        counts[i] = matches[i] && filter.tag.is_none_or(|t| t == tag[i]);
+        let path = PathMatch {
+            text,
+            program: parent_matches.program || filter.program.is_none_or(|program| program == id),
+            subtree: parent_matches.subtree || filter.subtree.is_none_or(|subtree| subtree == id),
+            hidden: parent_matches.hidden || node.is_hidden(),
+        };
+        matches[i] = path;
+        counts[i] = path.text
+            && path.program
+            && path.subtree
+            && !(filter.exclude_hidden && path.hidden)
+            && filter.tags.counts(tag[i]);
     }
     Counted { order, tag, counts }
 }
@@ -346,7 +412,13 @@ pub struct Row {
 
 /// The row at the top of the tree, or `None` if nothing is in range.
 pub fn top_row(tree: &Tree, acc: &Accumulation, view: &View) -> Option<Row> {
-    row(tree, acc, view, tree.root(), 0, 0, String::new())
+    top_row_from(tree, acc, view, tree.root())
+}
+
+/// Starts the rows at a specific branch, omitting its ancestors.
+pub fn top_row_from(tree: &Tree, acc: &Accumulation, view: &View, node: NodeId) -> Option<Row> {
+    tree.get(node)?;
+    row(tree, acc, view, node, 0, 0, String::new())
 }
 
 /// The rows under `parent`, most time first, as the C++ `node::treeview` lists them.
@@ -536,12 +608,7 @@ mod tests {
     }
 
     pub(crate) fn everything() -> Filter {
-        Filter {
-            first: Date::MIN,
-            last: Date::MAX,
-            tag: None,
-            text: String::new(),
-        }
+        Filter::default()
     }
 
     /// chrome (tag 3) - github.com - PR, chrome - news; code - main.rs; idle (no children)
@@ -594,7 +661,10 @@ mod tests {
         let tagged = accumulate(
             &tree,
             &Filter {
-                tag: Some(3),
+                tags: TagFilter {
+                    include: BTreeSet::from([3]),
+                    ..TagFilter::default()
+                },
                 ..everything()
             },
         );
@@ -617,6 +687,69 @@ mod tests {
         assert!(contains_ignore_ascii_case("Main.RS", "main.rs"));
         assert!(contains_ignore_ascii_case("anything", ""));
         assert!(!contains_ignore_ascii_case("rs", "main.rs"));
+    }
+
+    #[test]
+    fn tag_include_and_exclude_rules_use_inherited_tags() {
+        let (mut tree, [_, pr, news, code, main, idle]) = sample();
+        tree.set_tag(news, 5);
+        tree.set_tag(code, 2);
+        let mut filter = Filter {
+            tags: TagFilter {
+                include: [2, 3, 5].into(),
+                exclude: [2].into(),
+            },
+            ..Filter::default()
+        };
+        let acc = accumulate(&tree, &filter);
+        assert_eq!(acc.seconds(pr), 4000);
+        assert_eq!(acc.seconds(news), 500);
+        assert_eq!(acc.seconds(main), 0);
+        assert_eq!(acc.seconds(idle), 0);
+        filter.tags.include.clear();
+        let acc = accumulate(&tree, &filter);
+        assert_eq!(acc.seconds(main), 0);
+        assert_eq!(acc.seconds(idle), 50);
+    }
+
+    #[test]
+    fn program_node_and_hidden_filters_intersect_in_totals_and_graph() {
+        let (mut tree, [chrome, pr, news, code, ..]) = sample();
+        let github = tree.find_path(&["chrome", "github.com"]).unwrap();
+        tree.set_hidden(github, true);
+        let mut filter = Filter {
+            program: Some(chrome),
+            ..Filter::default()
+        };
+        let acc = accumulate(&tree, &filter);
+        assert_eq!(acc.seconds(tree.root()), 4500);
+        assert_eq!(acc.days().len(), 3);
+        filter.exclude_hidden = true;
+        let acc = accumulate(&tree, &filter);
+        assert_eq!(acc.seconds(tree.root()), 500);
+        assert_eq!(acc.seconds(pr), 0);
+        assert_eq!(
+            acc.days().keys().copied().collect::<Vec<_>>(),
+            [date("2026-12-02")]
+        );
+        filter.subtree = Some(news);
+        let acc = accumulate(&tree, &filter);
+        assert_eq!(acc.seconds(news), 500);
+        filter.subtree = Some(code);
+        assert!(accumulate(&tree, &filter).days().is_empty());
+        filter.program = None;
+        assert_eq!(accumulate(&tree, &filter).seconds(tree.root()), 7200);
+    }
+
+    #[test]
+    fn tag_filter_slots_follow_catalog_removals() {
+        let mut tags = TagFilter {
+            include: [1, 2, 300].into(),
+            exclude: [0, 3].into(),
+        };
+        tags.remove_slot(2);
+        assert_eq!(tags.include, [1, 299].into());
+        assert_eq!(tags.exclude, [0, 2].into());
     }
 
     #[test]
