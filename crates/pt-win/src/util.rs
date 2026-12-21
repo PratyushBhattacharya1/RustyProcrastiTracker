@@ -62,17 +62,6 @@ pub fn from_wide(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
-/// Cuts `text` to at most `max` bytes, at a character boundary.
-pub fn truncate_utf8(text: &mut String, max: usize) {
-    if text.len() > max {
-        let mut end = max;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-    }
-}
-
 /// Where the app keeps its data and what its main window is called.
 pub struct Config {
     pub data_dir: PathBuf,
@@ -119,13 +108,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strings_convert_and_truncate() {
+    fn wide_string_stops_at_the_nul() {
         let wide: Vec<u16> = "héllo\0junk".encode_utf16().collect();
         assert_eq!(from_wide(&wide), "héllo");
-        let mut s = "héllo".to_owned();
-        truncate_utf8(&mut s, 2);
-        assert_eq!(s, "h");
-        truncate_utf8(&mut s, 10);
-        assert_eq!(s, "h");
     }
 }

@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 caseless = "0.2.2"
+regex = "1"
 
 [lints]
 workspace = true

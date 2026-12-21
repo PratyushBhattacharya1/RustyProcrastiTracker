@@ -147,6 +147,7 @@ fn settings_from_legacy(legacy: &pt_legacy::Database, report: &mut ImportReport)
         min_filter_minutes: (legacy.min_filter_seconds / 60) as u32,
         fold_level: legacy.fold_level as u32,
         tags,
+        rules: Vec::new(),
     }
 }
 
@@ -188,13 +189,18 @@ pub struct ExportReport {
     pub skipped_days: usize,
     /// Tags past the format's fifteen.
     pub skipped_tags: Vec<String>,
+    /// Number of tracking rules the format cannot store.
+    pub skipped_rules: usize,
     /// Tag names longer than the format's 31 bytes, cut short.
     pub shortened_tag_names: usize,
 }
 
 /// Converts to a version 14 `.PT` database the C++ app can load.
 pub fn export_legacy(db: &Database) -> (pt_legacy::Database, ExportReport) {
-    let mut report = ExportReport::default();
+    let mut report = ExportReport {
+        skipped_rules: db.settings.rules.len(),
+        ..ExportReport::default()
+    };
     let s = &db.settings;
     let mut prefs = [0i32; pt_legacy::NUM_PREFS];
     prefs[pref::SAMPLE] = s.sample_seconds as i32;

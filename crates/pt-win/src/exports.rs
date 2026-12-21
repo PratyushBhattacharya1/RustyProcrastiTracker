@@ -119,8 +119,12 @@ pub fn export_view(owner: HWND) {
             refused(owner);
             return;
         };
+        // These rules can contain private names that never appeared in the view.
+        let skipped_rules = view.settings.rules.len();
+        view.settings.rules.clear();
         match export_database(&path, &mut view) {
-            Ok(Some(report)) => {
+            Ok(Some(mut report)) => {
+                report.skipped_rules = skipped_rules;
                 if let Some(text) = lost_in_export(&report) {
                     message(Some(owner), &text, MB_ICONWARNING | MB_OK);
                 }
@@ -153,6 +157,12 @@ fn lost_in_export(report: &ExportReport) -> Option<String> {
         lost.push(format!(
             "{} tag names were cut to 31 bytes.",
             report.shortened_tag_names
+        ));
+    }
+    if report.skipped_rules > 0 {
+        lost.push(format!(
+            "Tracking rules were left out ({}).",
+            report.skipped_rules
         ));
     }
     (!lost.is_empty()).then(|| {

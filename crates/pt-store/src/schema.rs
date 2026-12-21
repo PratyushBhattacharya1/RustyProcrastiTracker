@@ -11,9 +11,9 @@ pub const APPLICATION_ID: i64 = 0x5054_4442;
 
 /// `PRAGMA user_version` this crate writes. Bump it with a migration in [`init`] for
 /// every schema change.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
-/// Version 2 keeps the tables from version 1 and allows variable tag counts.
+/// The activity tables. Version 2 allowed variable tag counts.
 ///
 /// Foreign keys are declared for documentation and `PRAGMA foreign_key_check`, but the
 /// store doesn't turn enforcement on: a bug that broke a constraint would then stop
@@ -21,8 +21,6 @@ pub const SCHEMA_VERSION: i64 = 2;
 /// invariants (unique sibling names, one record per node and day) are kept in memory,
 /// and loading repairs anything that breaks them.
 const SCHEMA: &str = "
-BEGIN;
-
 -- One row per node. The root is the one row without a parent.
 CREATE TABLE nodes (
     id     INTEGER PRIMARY KEY,
@@ -90,57 +88,60 @@ SELECT p.path,
        d.node
 FROM days d JOIN node_paths p ON p.id = d.node;
 
-PRAGMA application_id = 1347699778;
-PRAGMA user_version = 2;
+";
 
-COMMIT;
+/// Version 3 stores the ordered rules separately from the numeric settings.
+const RULES_SCHEMA: &str = "
+CREATE TABLE tracking_rules (
+    position    INTEGER PRIMARY KEY,
+    kind        TEXT NOT NULL CHECK (kind IN ('rewrite', 'program', 'title')),
+    pattern     TEXT NOT NULL,
+    replacement TEXT NOT NULL DEFAULT ''
+);
 ";
 
 /// Checks that `conn` is a database this crate can use, creating the schema in an
 /// empty file, and sets the connection up the way the store expects.
 pub fn init(conn: &Connection) -> Result<(), Error> {
-    debug_assert_eq!(APPLICATION_ID, 1_347_699_778, "SCHEMA spells it out");
     // The bundled SQLite enforces foreign keys by default; see SCHEMA for why the
-    // store doesn't. (Saves also write in an order that only adds up at the end, such
-    // as deleting a merged node before re-parenting its children.)
+    // store doesn't.
     conn.pragma_update(None, "foreign_keys", false)
         .map_err(not_a_database)?;
-    let app_id: i64 = conn
+    // Take the writer lock before reading the version. Any concurrent opener then
+    // reads the result of the previous migration instead of applying it a second time.
+    let tx =
+        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(not_a_database)?;
+    let app_id: i64 = tx
         .pragma_query_value(None, "application_id", |r| r.get(0))
         .map_err(not_a_database)?;
-    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if app_id == 0 && version == 0 {
-        let objects: i64 =
-            conn.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
+        let objects: i64 = tx.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
         if objects != 0 {
             return Err(Error::NotOurs);
         }
-        conn.execute_batch(SCHEMA)?;
-        return Ok(());
-    }
-    if app_id != APPLICATION_ID {
+        tx.execute_batch(SCHEMA)?;
+        tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+    } else if app_id != APPLICATION_ID {
         return Err(Error::NotOurs);
+    } else {
+        match version {
+            1 => migrate_tags(&tx)?,
+            2 => {}
+            SCHEMA_VERSION => return Ok(()),
+            v if v > SCHEMA_VERSION => return Err(Error::NewerSchema(v)),
+            _ => return Err(Error::NotOurs),
+        }
     }
-    match version {
-        1 => migrate_tags(conn),
-        SCHEMA_VERSION => Ok(()),
-        v if v > SCHEMA_VERSION => Err(Error::NewerSchema(v)),
-        _ => Err(Error::NotOurs),
-    }
+    tx.execute_batch(RULES_SCHEMA)?;
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Version 1 always filled missing slots with its defaults when reading them.
-/// Materialize those slots before switching to the new, variable tag count.
-fn migrate_tags(conn: &Connection) -> Result<(), Error> {
-    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    // The version may have changed while this connection waited for the lock.
-    let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    match version {
-        SCHEMA_VERSION => return Ok(()),
-        v if v > SCHEMA_VERSION => return Err(Error::NewerSchema(v)),
-        1 => {}
-        _ => return Err(Error::NotOurs),
-    }
+/// Materialize those slots inside the migration transaction.
+fn migrate_tags(tx: &Transaction<'_>) -> Result<(), Error> {
     for (index, tag) in Tag::defaults().into_iter().enumerate() {
         tx.execute(
             "INSERT OR IGNORE INTO tags (id, name, color) VALUES (?1, ?2, ?3)",
@@ -155,8 +156,6 @@ fn migrate_tags(conn: &Connection) -> Result<(), Error> {
         "UPDATE nodes SET tag = 0 WHERE tag < 0 OR tag >= ?1",
         [pt_legacy::MAX_TAGS as i64],
     )?;
-    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    tx.commit()?;
     Ok(())
 }
 
@@ -171,7 +170,7 @@ pub fn check(conn: &Connection) -> Result<(), Error> {
     }
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     match version {
-        1 | SCHEMA_VERSION => Ok(()),
+        1 | 2 | SCHEMA_VERSION => Ok(()),
         v if v > SCHEMA_VERSION => Err(Error::NewerSchema(v)),
         _ => Err(Error::NotOurs),
     }
@@ -193,14 +192,15 @@ mod tests {
     fn a_delayed_migrator_leaves_custom_tags_alone() {
         let conn = Connection::open_in_memory().unwrap();
         init(&conn).unwrap();
+        conn.execute_batch("DROP TABLE tracking_rules").unwrap();
         conn.pragma_update(None, "user_version", 1).unwrap();
-        migrate_tags(&conn).unwrap();
+        init(&conn).unwrap();
         conn.execute("INSERT INTO tags VALUES (15, 'custom', '#010203')", [])
             .unwrap();
         conn.execute("INSERT INTO nodes VALUES (1, NULL, '', 15, 0)", [])
             .unwrap();
 
-        migrate_tags(&conn).unwrap();
+        init(&conn).unwrap();
 
         let custom: String = conn
             .query_row("SELECT name FROM tags WHERE id = 15", [], |r| r.get(0))

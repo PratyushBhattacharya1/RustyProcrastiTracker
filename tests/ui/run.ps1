@@ -144,6 +144,43 @@ try {
     $sample.Dispose()
     $sample = $null
 
+    Write-Host 'Tracking Rules rewrite a title and exclude another'
+    [Ui]::Post($main, [Ui]::Command, 0x5452, [IntPtr]::Zero) # TR
+    $editor = Find-Window '#32770' 'Tracking Rules'
+    [Ui]::Post($editor, [Ui]::Command, 1061, [IntPtr]::Zero)
+    $rule = Find-Window '#32770' 'Edit Tracking Rule'
+    [Ui]::Text((Find-Control $rule 1067), '^PT UI rewrite .*$')
+    [Ui]::Text((Find-Control $rule 1068), "PT UI grouped $token")
+    [Ui]::Post($rule, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $rule
+    [Ui]::Post($editor, [Ui]::Command, 1061, [IntPtr]::Zero)
+    $rule = Find-Window '#32770' 'Edit Tracking Rule'
+    Select-Combo $rule 1066 2
+    [Ui]::Text((Find-Control $rule 1067), '^PT UI exclude .*$')
+    [Ui]::Post($rule, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $rule
+    [Ui]::Post($editor, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $editor
+    $sample = [Windows.Forms.Form]::new()
+    $sample.Text = "PT UI rewrite $token"
+    $sample.Show()
+    [void](Wait-For 'the rewritten foreground sample' {
+        [Ui]::Activate($sample.Handle)
+        [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
+        [int](Run-Tool $python @($dbScript, 'sample', $db, "$processName - PT UI grouped $token")) -gt 0
+    })
+    $sample.Text = "PT UI exclude $token"
+    $until = (Get-Date).AddSeconds(3)
+    while ((Get-Date) -lt $until) {
+        [Ui]::Activate($sample.Handle)
+        [Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 100
+    }
+    [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
+    Run-Tool $python @($dbScript, 'rules', $db, $processName, $token)
+    $sample.Dispose()
+    $sample = $null
+
     Write-Host 'Away dialog records accepted time and discards declined time'
     [Ui]::Post($main, [Ui]::Away, 0, [IntPtr]4900)
     $away = Find-Window '#32770' 'ProcrastiTracker away time'

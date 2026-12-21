@@ -78,6 +78,21 @@
 #define IDC_EXCLUDE_HIDDEN              1054
 #define IDC_CLEAR_FILTERS               1055
 #define IDC_CLEAR_GRAPH_FOCUS           1056
+#define IDD_TRACKING_RULES               110
+#define IDD_TRACKING_RULE                111
+#define IDC_RULES_LIST                   1060
+#define IDC_RULE_ADD                     1061
+#define IDC_RULE_EDIT                    1062
+#define IDC_RULE_REMOVE                  1063
+#define IDC_RULE_UP                      1064
+#define IDC_RULE_DOWN                    1065
+#define IDC_RULE_KIND                    1066
+#define IDC_RULE_PATTERN                 1067
+#define IDC_RULE_REPLACEMENT             1068
+#define IDC_RULE_SAMPLE                  1069
+#define IDC_RULE_TEST                    1070
+#define IDC_RULE_RESULT                  1071
+#define IDC_RULE_SAMPLE_LABEL            1072
 #define IDC_STATIC                      -1
 
 // Next default values for new objects
