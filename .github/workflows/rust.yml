@@ -47,11 +47,14 @@ jobs:
           if-no-files-found: error
 
   # The data crates must stay portable for milestone 3 (Linux and macOS).
+  # macOS runs on Intel: in December 2026 jobs on GitHub's arm64 macOS runners
+  # (macos-latest) went unpicked for their whole queue time. Move back to arm64 for the
+  # milestone 3 macOS app.
   portable:
     name: ${{ matrix.os }} (test)
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
