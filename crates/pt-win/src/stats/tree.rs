@@ -144,11 +144,14 @@ impl Stats {
     /// Accumulates the date range and puts it in the tree and the graph (C++
     /// `rendertree`).
     pub(super) fn render(&mut self) {
-        let filter = self.filter.clone();
-        VIEW.set(Some(filter.clone()));
+        let mut filter = self.filter.clone();
         let requested = self.graph_node;
         let Some((acc, rows, scale, graph_node, bars)) = app::with(|app| {
             let tree = &app.db().tree;
+            filter.program = filter.program.filter(|&id| {
+                tree.get(id)
+                    .is_some_and(|node| node.parent() == Some(tree.root()))
+            });
             let acc = stats::accumulate(tree, &filter);
             let (rows, scale) = rows_of(tree, &acc, app.settings(), None);
             let graph_node = requested.filter(|&id| tree.get(id).is_some());
@@ -169,6 +172,11 @@ impl Stats {
         }) else {
             return;
         };
+        VIEW.set(Some(filter.clone()));
+        if self.filter.program != filter.program {
+            self.filter.program = filter.program;
+            self.update_filter_controls();
+        }
         self.graph_node = graph_node;
         self.bars = bars;
         // SAFETY: the button belongs to this dialog.

@@ -8,11 +8,12 @@ use pt_core::stats::{self, Filter};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Controls::{
     BST_CHECKED, BST_UNCHECKED, CheckDlgButton, DTN_DATETIMECHANGE, ImageList_Destroy,
-    IsDlgButtonChecked, LVN_ENDLABELEDITW, LVS_NOSORTHEADER, LVS_REPORT, LVS_SHAREIMAGELISTS,
-    LVS_SINGLESEL, NM_CUSTOMDRAW, NMHDR, NMLVDISPINFOW, NMTREEVIEWW, NMTVCUSTOMDRAW,
-    NMTVGETINFOTIPW, NMTVKEYDOWN, TCN_SELCHANGE, TVE_COLLAPSE, TVN_GETINFOTIPW, TVN_ITEMEXPANDEDW,
-    TVN_KEYDOWN, TVN_SELCHANGEDW, TVS_DISABLEDRAGDROP, TVS_HASBUTTONS, TVS_HASLINES,
-    TVS_LINESATROOT, TVS_SHOWSELALWAYS, WC_LISTVIEWW, WC_TREEVIEWW,
+    IsDlgButtonChecked, LVIS_FOCUSED, LVN_ENDLABELEDITW, LVN_ITEMCHANGED, LVS_NOSORTHEADER,
+    LVS_REPORT, LVS_SHAREIMAGELISTS, LVS_SINGLESEL, NM_CUSTOMDRAW, NMHDR, NMLISTVIEW,
+    NMLVDISPINFOW, NMTREEVIEWW, NMTVCUSTOMDRAW, NMTVGETINFOTIPW, NMTVKEYDOWN, TCN_SELCHANGE,
+    TVE_COLLAPSE, TVN_GETINFOTIPW, TVN_ITEMEXPANDEDW, TVN_KEYDOWN, TVN_SELCHANGEDW,
+    TVS_DISABLEDRAGDROP, TVS_HASBUTTONS, TVS_HASLINES, TVS_LINESATROOT, TVS_SHOWSELALWAYS,
+    WC_LISTVIEWW, WC_TREEVIEWW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
@@ -41,7 +42,7 @@ use crate::util::{from_wide, instance, local_now};
 use super::{
     EXPANDED, MAIN, OPEN, PERIOD, SETTING_SELECTION, START, STATS, Stats, WM_DATA_CHANGED,
     WM_REPAINT_TREES, dpi_scale, filters, invalidate, menu, retry_if_busy, tags, time_view, tree,
-    with,
+    with, with_ref,
 };
 
 pub(super) const IDD_STATS: u16 = 107;
@@ -514,6 +515,14 @@ unsafe fn notify(dialog: HWND, lparam: LPARAM) -> isize {
                     std::ptr::copy_nonoverlapping(wide.as_ptr(), tip.pszText.0, wide.len());
                     *tip.pszText.0.add(wide.len()) = 0;
                 }
+            }
+            0
+        }
+        LVN_ITEMCHANGED if id == IDC_TAGS => {
+            // SAFETY: LVN_ITEMCHANGED comes with an NMLISTVIEW.
+            let change = unsafe { &*(lparam.0 as *const NMLISTVIEW) };
+            if (change.uOldState ^ change.uNewState) & LVIS_FOCUSED.0 != 0 {
+                with_ref(Stats::update_filter_controls);
             }
             0
         }

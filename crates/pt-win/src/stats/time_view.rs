@@ -143,6 +143,8 @@ impl Stats {
         self.render();
         tab_select(self.tab, 1);
         self.show_tab(true);
+        // SAFETY: move focus from the hidden tree to a visible control of this dialog.
+        let _ = unsafe { SetFocus(Some(self.tab)) };
     }
 
     /// Regrouping the same days into longer or shorter bars keeps whichever period the

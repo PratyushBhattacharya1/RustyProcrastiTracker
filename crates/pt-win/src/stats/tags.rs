@@ -161,6 +161,7 @@ impl Stats {
         if let Some(index) = index.filter(|&index| index < self.tag_catalog.len()) {
             list_select(self.tags, index);
         }
+        self.update_filter_controls();
     }
 }
 
