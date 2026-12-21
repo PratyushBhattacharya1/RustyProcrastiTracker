@@ -94,6 +94,9 @@ In short:
 
 ## Deliberate differences
 
+- Milestone 2 follows the Windows app theme in the statistics window and app dialogs.
+  Windows High Contrast takes precedence.
+
 Tracking and saving:
 
 1. **The sample timer restarts when the sample setting changes.** The C++ app applies

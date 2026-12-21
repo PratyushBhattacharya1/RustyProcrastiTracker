@@ -22,6 +22,7 @@ use crate::controls::{
     client_rect, tree_caret, tree_child, tree_clear, tree_hit, tree_insert, tree_item,
     tree_label_rect, tree_next_visible, tree_root, tree_select, tree_set_selected, tree_walk_next,
 };
+use crate::theme::{self, Theme};
 
 use super::{
     EXPANDED, MAIN, PERIOD, SETTING_SELECTION, Stats, TreeItems, VIEW, WM_REPAINT_TREES,
@@ -234,6 +235,11 @@ impl Stats {
     /// Draws a row's bar over its label, a piece per tag, as wide as its share of the
     /// biggest row. Expanded rows get none: their children have them.
     fn draw_bar(&self, which: usize, draw: &NMTVCUSTOMDRAW) {
+        let theme = theme::of(self.dialog);
+        if theme == Theme::HighContrast {
+            return;
+        }
+        let dark = theme == Theme::Dark;
         let tree = draw.nmcd.hdr.hwndFrom;
         let hdc = draw.nmcd.hdc;
         let item = HTREEITEM(draw.nmcd.dwItemSpec as isize);
@@ -247,6 +253,9 @@ impl Stats {
             return;
         };
         if state.0 & TVIS_EXPANDED.0 != 0 && tree_child(tree, item).is_some() {
+            if dark {
+                return;
+            }
             rc.left = rc.right;
             rc.right = width;
             // SAFETY: the item's device context, for the length of this notification.
@@ -260,6 +269,17 @@ impl Stats {
         let seconds = acc.seconds(node);
         if seconds == 0 {
             return;
+        }
+        if dark {
+            // Leave the native text and its selection untouched. The colors of
+            // the tags go beside the label instead of multiplying with it.
+            rc.left = rc.right + self.px(4);
+            let inset = (rc.bottom - rc.top) / 4;
+            rc.top += inset;
+            rc.bottom -= inset;
+            if rc.left >= width {
+                return;
+            }
         }
         let total = seconds as f64 / items.scale.max(1) as f64 * f64::from(width - rc.left);
         // The colours multiply with what is drawn already, so the label stays readable.
@@ -276,6 +296,12 @@ impl Stats {
                     continue;
                 };
                 let width = (total / seconds as f64 * *tag_seconds as f64) as i32;
+                if dark {
+                    rc.right = rc.left + width;
+                    FillRect(hdc, &rc, brush.0);
+                    rc.left = rc.right;
+                    continue;
+                }
                 let previous = SelectObject(hdc, brush.0.into());
                 old.get_or_insert(previous);
                 let _ = PatBlt(hdc, rc.left, rc.top, width, rc.bottom - rc.top, AND_PATTERN);

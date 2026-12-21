@@ -22,6 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::HSTRING;
 
 use crate::app;
+use crate::theme;
 use crate::util::{from_wide, instance, resource};
 use crate::window::icon;
 
@@ -135,6 +136,7 @@ extern "system" fn settings_proc(dialog: HWND, message: u32, wparam: WPARAM, _: 
     match message {
         WM_INITDIALOG => {
             opened(dialog, &SETTINGS_OPEN);
+            theme::attach(dialog);
             let Some(values) = app::with(|app| app.settings().values()) else {
                 return 1;
             };
@@ -252,6 +254,7 @@ extern "system" fn input_proc(dialog: HWND, message: u32, wparam: WPARAM, lparam
                     let _ = SetFocus(Some(edit));
                 }
             }
+            theme::attach(dialog);
             // The focus was set here.
             0
         }
@@ -282,6 +285,7 @@ extern "system" fn about_proc(dialog: HWND, message: u32, wparam: WPARAM, _: LPA
     match message {
         WM_INITDIALOG => {
             opened(dialog, &ABOUT_OPEN);
+            theme::attach(dialog);
             let version = format!("ProcrastiTracker Version {}", env!("CARGO_PKG_VERSION"));
             set_text(dialog, IDC_VERSION, &version);
             1
@@ -338,6 +342,7 @@ extern "system" fn away_proc(dialog: HWND, message: u32, wparam: WPARAM, lparam:
     match message {
         WM_INITDIALOG => {
             opened(dialog, &AWAY_OPEN);
+            theme::attach(dialog);
             // SAFETY: keeps the away time with the dialog it belongs to.
             unsafe { SetWindowLongPtrW(dialog, GWLP_USERDATA, lparam.0) };
             let minutes = lparam.0 / 60;

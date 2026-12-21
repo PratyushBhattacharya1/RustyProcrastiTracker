@@ -60,7 +60,6 @@ the manual test at the end of milestone 2 checks the rest.
 | #50 Contexts from network and system state | Niche, and a large rules UI. Could join milestone 3's data interop if wanted. |
 | #20, #63 Antivirus warnings | Input hooks look like keyloggers to scanners. The fix is a signed installer, which needs a code-signing certificate: **your call**. |
 | #57 Password protection | Without encrypting the database a password only hides the window, and the Windows account already guards the files: **your call**. |
-| #107 Dark mode | Possible in Win32 (dark title bar, themed tree view, custom-drawn bars), but some of it uses undocumented APIs: **your call**, as an optional PR 16. |
 
 Milestone 3 has #8 and #110 (Firefox's URL; Chrome and Edge already work), more browsers,
 and the TODO's multi-user and client-server ideas.
@@ -122,7 +121,9 @@ In order. Each line gives the issues it closes, then what it does.
     time-of-day filter for the tree.
 15. **`m2/limits`: time limits.** #79 and #37's timer. A daily limit on a tag or node, and
     a tray notification when it is reached.
-16. **`m2/dark-mode` (optional): dark mode.** #107, if you want it.
+16. **`m2/dark-mode`: dark mode.** #107. Statistics, Time View and the app's own dialogs
+    follow the Windows app theme. High Contrast takes precedence. File dialogs and menus
+    use Windows' appearance. The Windows UI suite also runs in dark mode.
 17. **`m2/perf`: performance follow-ups.** From the milestone 1 benchmark: about 7.6 MiB of
     spare capacity in day lists at the 10x size, and the statistics window being slow to
     open and close at 10x. Also whatever PRs 4, 13 and 14 cost.
@@ -147,6 +148,5 @@ In order. Each line gives the issues it closes, then what it does.
 1. #57 password protection: not planned unless you want a simple lock on the statistics
    window.
 2. #20 and #63: whether to get a code-signing certificate for the installer.
-3. #107 dark mode: PR 16 or not.
-4. Interval recording (PR 13): on for everyone, or a setting. Intervals make the database
+3. Interval recording (PR 13): on for everyone, or a setting. Intervals make the database
    larger; the benchmark will say by how much.

@@ -10,8 +10,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\ui\run.ps1
 ```
 
 Use `-BinDir` to test binaries from another build directory. The Windows CI job runs the
-same script. The driver creates its own app instance, window class and temporary database
-from `pt-gen` fixtures. It stops only the process it started and removes its scratch folder.
+same script with the runner's usual theme and again in dark mode. Pass `-ExpectDark` when the
+Windows app theme is already Dark to check the tree and tag list backgrounds. The driver
+creates its own app instance, window class and temporary database from `pt-gen` fixtures.
+It stops only the process it started and removes its scratch folder.
 Let the test finish without interacting with its windows so it can clean up.
 
 The driver samples a window with a generated title and checks the saved time. It posts

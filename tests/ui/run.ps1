@@ -1,5 +1,8 @@
 #Requires -Version 5.1
-param([string]$BinDir = (Join-Path $PSScriptRoot '..\..\target\debug'))
+param(
+    [string]$BinDir = (Join-Path $PSScriptRoot '..\..\target\debug'),
+    [switch]$ExpectDark
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -159,6 +162,18 @@ try {
     $tree = Find-Control $stats 1000
     $tabs = Find-Control $stats 1042
     $period = Find-Control $stats 1043
+    if ($ExpectDark) {
+        $tags = Find-Control $stats 1036
+        # TVM_GETBKCOLOR and LVM_GETBKCOLOR return the controls' actual COLORREF.
+        foreach ($view in @($tree, $period)) {
+            if ([Ui]::Send($view, 0x111F, 0, [IntPtr]::Zero).ToInt32() -ne 0x292929) {
+                throw 'The tree did not use the dark theme background'
+            }
+        }
+        if ([Ui]::Send($tags, 0x1000, 0, [IntPtr]::Zero).ToInt32() -ne 0x292929) {
+            throw 'The tag list did not use the dark theme background'
+        }
+    }
     $visible = 'UI fixture visible'
     $filtered = 'UI fixture filtered'
     [void](Wait-For 'both fixture rows' {

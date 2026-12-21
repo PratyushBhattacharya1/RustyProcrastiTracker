@@ -30,6 +30,24 @@ jobs:
         shell: powershell
         timeout-minutes: 4
         run: .\tests\ui\run.ps1
+      - name: Drive the Windows UI in dark mode
+        shell: powershell
+        timeout-minutes: 4
+        run: |
+          $theme = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+          $name = 'AppsUseLightTheme'
+          $previous = Get-ItemPropertyValue -LiteralPath $theme -Name $name -ErrorAction SilentlyContinue
+          try {
+            if (-not (Test-Path -LiteralPath $theme)) { New-Item -Path $theme | Out-Null }
+            New-ItemProperty -LiteralPath $theme -Name $name -PropertyType DWord -Value 0 -Force | Out-Null
+            .\tests\ui\run.ps1 -ExpectDark
+          } finally {
+            if ($null -eq $previous) {
+              Remove-ItemProperty -LiteralPath $theme -Name $name -ErrorAction SilentlyContinue
+            } else {
+              Set-ItemProperty -LiteralPath $theme -Name $name -Value $previous
+            }
+          }
 
   installer:
     name: Windows installer
