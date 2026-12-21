@@ -81,23 +81,12 @@ impl App {
         &mut self.db
     }
 
-    /// Renames a tag. Returns whether there is such a tag.
-    pub fn rename_tag(&mut self, index: usize, name: String) -> bool {
-        match self.db.settings.tags.get_mut(index) {
-            Some(tag) => {
-                tag.name = name;
-                true
-            }
-            None => false,
-        }
-    }
-
     /// Adds another database's tree to this one (C++ `mergedb`). The other one is culled
     /// first, with this database's culling setting, as the C++ app culls a database it
-    /// loads to merge; its own settings and tags are left out. The next save writes it.
+    /// loads to merge. Tags match by name; local preferences still apply.
     pub fn merge_in(&mut self, mut other: Database) {
         other.tree.cull(self.db.settings.cull_seconds);
-        self.db.tree.merge_tree(&other.tree);
+        self.db.merge_in(&other);
     }
 
     /// Whether `path` is one of this copy of the app's database files: the one it has

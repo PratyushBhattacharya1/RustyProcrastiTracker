@@ -193,6 +193,18 @@ try {
     })
     Select-Combo $stats 1039 10 # All Time
     [void](Wait-For 'All Time to restore historical rows' { [Ui]::VisibleTreeRows($tree, $visible) -eq 1 })
+    Write-Host 'Add a custom tag beyond the legacy slots and apply it to a node'
+    [Ui]::Post($stats, [Ui]::Command, 1049, [IntPtr]::Zero)
+    $inputDialog = Find-Window '#32770' 'Add Tag'
+    [Ui]::Text((Find-Control $inputDialog 1048), 'UI custom tag')
+    [Ui]::Post($inputDialog, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $inputDialog
+    $tags = Find-Control $stats 1036
+    [void](Wait-For 'the added tag' {
+        [Ui]::Send($tags, 0x1004, 0, [IntPtr]::Zero).ToInt32() -eq 16 # LVM_GETITEMCOUNT
+    })
+    if (-not [Ui]::SelectTreeRow($tree, $visible)) { throw 'Tagging fixture row is missing' }
+    [Ui]::Post($stats, [Ui]::Command, 1035, [IntPtr]::Zero)
     [Ui]::Text((Find-Control $stats 1019), $search)
     [void](Wait-For 'the Unicode text filter to keep one fixture row' {
         [Ui]::VisibleTreeRows($tree, $visible) -eq 1 -and [Ui]::VisibleTreeRows($tree, $filtered) -eq 0

@@ -94,7 +94,12 @@ fn export(args: &[String]) -> Result<(), String> {
     let (legacy, report) = export_legacy(&db);
     pt_legacy::write_file(&legacy, output).map_err(|e| format!("{}: {e}", output.display()))?;
     if report != Default::default() {
-        println!("left out: {report:?}");
+        println!(
+            "export losses: {} days, {} tags, {} shortened tag names",
+            report.skipped_days,
+            report.skipped_tags.len(),
+            report.shortened_tag_names
+        );
     }
     print_shape(output, &db.tree.shape());
     Ok(())

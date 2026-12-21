@@ -30,7 +30,7 @@ pub struct Node {
     pub(crate) children: Vec<NodeId>,
     /// Sorted by date, dates unique.
     pub(crate) days: Vec<Day>,
-    pub(crate) tag: u8,
+    pub(crate) tag: usize,
     pub(crate) hidden: bool,
 }
 
@@ -82,7 +82,7 @@ impl Node {
     }
 
     /// Index into the tags; 0 means none of its own (it inherits its parent's).
-    pub fn tag(&self) -> u8 {
+    pub fn tag(&self) -> usize {
         self.tag
     }
 
@@ -346,7 +346,7 @@ impl Tree {
     }
 
     /// The tag that applies to `id`: its own, or else the nearest ancestor's.
-    pub fn effective_tag(&self, id: NodeId) -> u8 {
+    pub fn effective_tag(&self, id: NodeId) -> usize {
         let mut at = id;
         loop {
             let node = self.node(at);
@@ -472,7 +472,7 @@ impl Tree {
         }
     }
 
-    pub fn set_tag(&mut self, id: NodeId, tag: u8) {
+    pub fn set_tag(&mut self, id: NodeId, tag: usize) {
         let node = self.node_mut(id);
         if node.tag != tag {
             node.tag = tag;
@@ -555,21 +555,56 @@ impl Tree {
         Ok(())
     }
 
-    /// Adds another tree into this one, like the C++ "merge database" command: day
-    /// records add up node by node, and nodes this tree lacks are created.
-    ///
-    /// New nodes start untagged and visible, as in the C++ app: the other tree's tag
-    /// numbers may refer to different tags.
+    /// Adds another tree's time without copying its tag assignments.
     pub fn merge_tree(&mut self, other: &Tree) {
-        let mut pairs = vec![(ROOT, ROOT)];
-        while let Some((theirs, ours)) = pairs.pop() {
+        self.merge_tagged_tree(other, &[]);
+    }
+
+    /// Adds time from another tree whose tag indices have been mapped into this
+    /// database. Existing nodes keep their assignments, including inherited tags.
+    pub(crate) fn merge_tagged_tree(&mut self, other: &Tree, tags: &[usize]) {
+        let source_root = tags.get(other.node(ROOT).tag).copied().unwrap_or(0);
+        let mut pairs = vec![(ROOT, ROOT, source_root, self.node(ROOT).tag)];
+        while let Some((theirs, ours, source_tag, dest_tag)) = pairs.pop() {
             let node = other.node(theirs);
             for &day in &node.days {
                 self.add_day(ours, day);
             }
             for &child in &node.children {
-                let mine = self.child_or_insert(ours, other.node(child).name());
-                pairs.push((child, mine));
+                let child_node = other.node(child);
+                let assigned = tags.get(child_node.tag).copied().unwrap_or(0);
+                let inherited = if assigned == 0 { source_tag } else { assigned };
+                let mine = match self.child(ours, child_node.name()) {
+                    Some(mine) => mine,
+                    None => {
+                        let mine = self.child_or_insert(ours, child_node.name());
+                        // A new branch can inherit through a parent already tagged
+                        // differently here. Keep the source's effective tag in that case.
+                        let tag = if assigned != 0 || inherited != dest_tag {
+                            inherited
+                        } else {
+                            0
+                        };
+                        self.set_tag(mine, tag);
+                        mine
+                    }
+                };
+                let mine_tag = self.node(mine).tag;
+                let effective = if mine_tag == 0 { dest_tag } else { mine_tag };
+                pairs.push((child, mine, inherited, effective));
+            }
+        }
+    }
+
+    /// Rewrites assigned tags and records any nodes that need saving.
+    pub fn remap_tags(&mut self, mut remap: impl FnMut(usize) -> usize) {
+        for (index, node) in self.nodes.iter_mut().enumerate() {
+            if let Some(node) = node {
+                let tag = remap(node.tag);
+                if tag != node.tag {
+                    node.tag = tag;
+                    self.changes.node(NodeId(index as u32));
+                }
             }
         }
     }

@@ -162,6 +162,10 @@ Statistics window:
 Milestone 2 uses Unicode case folding for the statistics substring filter. It matches
 Cyrillic and other scripts regardless of case, including folds such as `ß` to `ss`.
 
+Milestone 2 stores a variable number of tags in SQLite and matches their names when
+merging databases. The default untagged slot remains in the first position. Legacy
+`.PT` exports keep the first fifteen slots, so use SQLite to retain every tag.
+
 Installer:
 
 21. **The installer is for 64-bit Windows 10 and newer,** and a new install goes to

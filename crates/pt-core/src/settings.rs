@@ -3,12 +3,10 @@
 use std::fmt;
 use std::str::FromStr;
 
-/// How many tags there are. The C++ app has exactly this many, and its tag menus and
-/// file format depend on it.
-pub const MAX_TAGS: usize = 15;
+const DEFAULT_TAG_COUNT: usize = 15;
 
 /// The C++ app's built-in tags, with Win32 `COLORREF` colors (`0x00BBGGRR`).
-const DEFAULT_TAGS: [(&str, u32); MAX_TAGS] = [
+const DEFAULT_TAGS: [(&str, u32); DEFAULT_TAG_COUNT] = [
     ("UNTAGGED", 0xD0D0D0),
     ("work", 0x60FF60),
     ("games", 0x6060FF),
@@ -135,7 +133,7 @@ pub struct Settings {
     pub min_filter_minutes: u32,
     /// How many tree levels the statistics view expands by default.
     pub fold_level: u32,
-    /// The tags, normally [`MAX_TAGS`] of them.
+    /// The tags in display order. Slot zero is the fallback for untagged nodes.
     pub tags: Vec<Tag>,
 }
 
@@ -309,7 +307,7 @@ mod tests {
     #[test]
     fn defaults_match_the_cpp_app() {
         let s = Settings::default();
-        assert_eq!(s.tags.len(), MAX_TAGS);
+        assert_eq!(s.tags.len(), DEFAULT_TAG_COUNT);
         assert_eq!(s.tags[2].name, "games");
         assert_eq!(s.tags[2].color.to_colorref(), 0x6060FF);
         assert_eq!(

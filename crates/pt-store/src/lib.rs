@@ -24,9 +24,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pt_core::{
-    BuildReport, CullStats, Database, Date, Day, MAX_TAGS, Rgb, Settings, Tag, Tree, TreeBuilder,
-};
+use pt_core::{BuildReport, CullStats, Database, Date, Day, Rgb, Settings, Tag, Tree, TreeBuilder};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -143,11 +141,13 @@ pub struct LoadReport {
     pub repairs: BuildReport,
     /// Day records with a date that isn't a real day. They were left out.
     pub bad_dates: usize,
+    /// Node tags with missing or renumbered slots.
+    pub bad_tags: usize,
 }
 
 impl LoadReport {
     pub fn is_clean(&self) -> bool {
-        self.repairs.is_clean() && self.bad_dates == 0
+        self.repairs.is_clean() && self.bad_dates == 0 && self.bad_tags == 0
     }
 }
 
@@ -180,6 +180,7 @@ impl Store {
                 | OpenFlags::SQLITE_OPEN_CREATE
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
+        conn.busy_timeout(Duration::from_secs(5))?;
         schema::init(&conn)?;
         // WAL: saves don't block readers, and a crash mid-save rolls back cleanly.
         // NORMAL sync is safe with WAL; at worst a power cut loses the last save.
@@ -191,7 +192,6 @@ impl Store {
             )));
         }
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.busy_timeout(Duration::from_secs(5))?;
         Ok(Store {
             conn,
             saved_settings: None,
@@ -345,7 +345,7 @@ const MAX_READERS: usize = 4;
 /// leaves nothing beside it). Otherwise they open the file `conn` has open by name.
 fn load_all(conn: &Connection, uri: Option<&str>) -> Result<(Database, LoadReport, bool), Error> {
     let mut report = LoadReport::default();
-    let (settings, complete) = load_settings(conn)?;
+    let (settings, slots, complete) = load_settings(conn)?;
     let root = conn
         .query_row(
             "SELECT id, name, tag, hidden FROM nodes WHERE parent IS NULL ORDER BY id LIMIT 1",
@@ -425,8 +425,18 @@ fn load_all(conn: &Connection, uri: Option<&str>) -> Result<(Database, LoadRepor
         }
     }
 
-    let (tree, repairs) = builder.build();
+    let (mut tree, repairs) = builder.build();
     report.repairs = repairs;
+    let contiguous = slots.iter().copied().eq(0..slots.len());
+    tree.remap_tags(|tag| {
+        let mapped = if contiguous {
+            if tag < slots.len() { tag } else { 0 }
+        } else {
+            slots.binary_search(&tag).unwrap_or(0)
+        };
+        report.bad_tags += usize::from(tag != mapped);
+        mapped
+    });
     Ok((Database { settings, tree }, report, complete))
 }
 
@@ -546,7 +556,7 @@ fn read_days(conn: &Connection, (first, last): (i64, i64)) -> Result<DayRows, Er
     Ok(out)
 }
 
-fn load_settings(conn: &Connection) -> Result<(Settings, bool), Error> {
+fn load_settings(conn: &Connection) -> Result<(Settings, Vec<usize>, bool), Error> {
     let mut settings = Settings::default();
     let mut found = 0;
     let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
@@ -556,24 +566,52 @@ fn load_settings(conn: &Connection) -> Result<(Settings, bool), Error> {
             found += 1;
         }
     }
-    let mut tags_found = 0;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let old = version == 1;
+    let mut tags = vec![settings.tags[0].clone()];
+    let mut slots = vec![0];
+    let mut complete = found == pt_core::SETTING_NAMES.len();
+    let mut saw_zero = false;
     let mut stmt = conn.prepare("SELECT id, name, color FROM tags ORDER BY id")?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
-        let Some(slot) = usize::try_from(r.get::<_, i64>(0)?)
-            .ok()
-            .and_then(|i| settings.tags.get_mut(i))
-        else {
+        let Ok(id) = usize::try_from(r.get::<_, i64>(0)?) else {
+            complete = false;
             continue;
         };
-        slot.name = r.get(1)?;
-        if let Ok(color) = r.get_ref(2)?.as_str()?.parse::<Rgb>() {
-            slot.color = color;
+        if old {
+            // A read-only v1 source still uses its fifteen default slots.
+            if let Some(tag) = settings.tags.get_mut(id) {
+                tag.name = r.get(1)?;
+                if let Ok(color) = r.get_ref(2)?.as_str()?.parse::<Rgb>() {
+                    tag.color = color;
+                }
+            }
+            continue;
         }
-        tags_found += 1;
+        let color = r.get_ref(2)?.as_str()?.parse::<Rgb>().unwrap_or_else(|_| {
+            complete = false;
+            settings.tags.get(id).unwrap_or(&settings.tags[0]).color
+        });
+        let tag = Tag {
+            name: r.get(1)?,
+            color,
+        };
+        if id == 0 {
+            tags[0] = tag;
+            saw_zero = true;
+        } else {
+            complete &= id == tags.len();
+            tags.push(tag);
+            slots.push(id);
+        }
     }
-    let complete = found == pt_core::SETTING_NAMES.len() && tags_found == MAX_TAGS;
-    Ok((settings, complete))
+    if old {
+        slots = (0..settings.tags.len()).collect();
+    } else if saw_zero || tags.len() > 1 {
+        settings.tags = tags;
+    }
+    Ok((settings, slots, complete && (old || saw_zero)))
 }
 
 const INSERT_NODE: &str =
@@ -604,7 +642,8 @@ fn write_node(
         node.key(),
         parent,
         node.name(),
-        node.tag(),
+        i64::try_from(node.tag())
+            .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?,
         node.is_hidden()
     ])?;
     Ok(())
@@ -704,12 +743,9 @@ fn key(id: i64) -> Result<u32, Error> {
     u32::try_from(id).map_err(|_| Error::Corrupt(format!("node id {id} is out of range")))
 }
 
-/// A tag number, or 0 (none) for one that is out of range.
-fn tag(value: i64) -> u8 {
-    u8::try_from(value)
-        .ok()
-        .filter(|&t| usize::from(t) < MAX_TAGS)
-        .unwrap_or(0)
+/// Keep an invalid slot distinct from zero so loading can repair it on save.
+fn tag(value: i64) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
 }
 
 fn clamp_u32(value: i64) -> u32 {

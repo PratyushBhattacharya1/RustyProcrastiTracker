@@ -2,10 +2,8 @@
 
 use std::borrow::Cow;
 
-use pt_core::{
-    BuildReport, CullStats, Database, Date, Day, MAX_TAGS, Rgb, Settings, Tag, Tree, TreeBuilder,
-};
-use pt_legacy::{DayStamp, pref};
+use pt_core::{BuildReport, CullStats, Database, Date, Day, Rgb, Settings, Tag, Tree, TreeBuilder};
+use pt_legacy::{DayStamp, MAX_TAGS, pref};
 
 /// What [`import_legacy`] read, and what it had to fix on the way.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -115,9 +113,9 @@ fn add_days(
     }
 }
 
-fn tag_from_legacy(tag: i32, report: &mut ImportReport) -> u8 {
-    match u8::try_from(tag) {
-        Ok(t) if usize::from(t) < MAX_TAGS => t,
+fn tag_from_legacy(tag: i32, report: &mut ImportReport) -> usize {
+    match usize::try_from(tag) {
+        Ok(t) if t < MAX_TAGS => t,
         _ => {
             report.invalid_tags += 1;
             0
@@ -184,12 +182,12 @@ fn windows_1252(b: u8) -> char {
 }
 
 /// What [`export_legacy`] couldn't carry over.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExportReport {
     /// Day records outside 2000-2127, which the format can't hold.
     pub skipped_days: usize,
     /// Tags past the format's fifteen.
-    pub skipped_tags: usize,
+    pub skipped_tags: Vec<String>,
     /// Tag names longer than the format's 31 bytes, cut short.
     pub shortened_tag_names: usize,
 }
@@ -221,7 +219,12 @@ pub fn export_legacy(db: &Database) -> (pt_legacy::Database, ExportReport) {
             pt_legacy::Tag::new(&tag.name, tag.color.to_colorref())
         })
         .collect();
-    report.skipped_tags = s.tags.len().saturating_sub(MAX_TAGS);
+    report.skipped_tags = s
+        .tags
+        .iter()
+        .skip(MAX_TAGS)
+        .map(|t| t.name.clone())
+        .collect();
 
     let root = export_tree(&db.tree, &mut report);
     let legacy = pt_legacy::Database {
@@ -259,7 +262,11 @@ fn export_tree(tree: &Tree, report: &mut ExportReport) -> pt_legacy::Node {
         let node = tree.node(id);
         let done = pt_legacy::Node {
             name: node.name().as_bytes().to_vec(),
-            tag: i32::from(node.tag()),
+            tag: if node.tag() < MAX_TAGS {
+                node.tag() as i32
+            } else {
+                0
+            },
             hidden: node.is_hidden(),
             // Newest first, as the C++ app keeps them.
             days: node

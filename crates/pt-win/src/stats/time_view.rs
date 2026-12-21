@@ -4,10 +4,11 @@ use std::cell::Cell;
 
 use pt_core::stats;
 use pt_core::stats::graph::{self, Period};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BLACK_BRUSH, BeginPaint, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, EndPaint, FillRect,
-    FrameRect, GetStockObject, GetSysColorBrush, HBRUSH, InflateRect, InvalidateRect, PAINTSTRUCT,
+    BLACK_BRUSH, BeginPaint, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, DC_BRUSH, EndPaint,
+    FillRect, FrameRect, GetDCBrushColor, GetStockObject, GetSysColorBrush, HBRUSH, InflateRect,
+    InvalidateRect, PAINTSTRUCT, SetDCBrushColor,
 };
 use windows::Win32::UI::Controls::{SetScrollInfo, SetScrollPos};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -21,7 +22,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::app;
 use crate::controls::{client_rect, list_clear, list_insert, list_set_text};
 use crate::theme::{self, Theme};
 use crate::util::instance;
@@ -114,18 +114,13 @@ impl Stats {
         let Some(bar) = bar else {
             return;
         };
-        let names = app::with(|app| {
-            app.settings()
-                .tags
-                .iter()
-                .map(|t| t.name.clone())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
         // The bars name their tags only by colour, so the selected one's get listed with
         // what each holds, most time first to match how they stack up.
         for (i, (tag, seconds)) in bar.tags_by_time().into_iter().enumerate() {
-            let name = names.get(tag).map_or("", String::as_str);
+            let name = self
+                .tag_catalog
+                .get(tag)
+                .map_or("", |tag| tag.name.as_str());
             list_insert(self.tag_times, i, name, tag as i32);
             // The level that always spells out hours and minutes, so the column reads
             // as one.
@@ -275,6 +270,8 @@ impl Stats {
                 if selected {
                     FillRect(hdc, &rt, selection);
                 }
+                let brush = HBRUSH(GetStockObject(DC_BRUSH).0);
+                let old_color = GetDCBrushColor(hdc);
                 for segment in graph::segments(bar, &layout, self.period, self.normalized, height) {
                     let piece = RECT {
                         top: area.top + segment.top,
@@ -283,10 +280,12 @@ impl Stats {
                     };
                     if theme == Theme::HighContrast {
                         FillRect(hdc, &piece, GetSysColorBrush(COLOR_WINDOWTEXT));
-                    } else if let Some(brush) = self.tag_brushes.get(segment.tag) {
-                        FillRect(hdc, &piece, brush.0);
+                    } else if let Some(tag) = self.tag_catalog.get(segment.tag) {
+                        SetDCBrushColor(hdc, COLORREF(tag.color.to_colorref()));
+                        FillRect(hdc, &piece, brush);
                     }
                 }
+                SetDCBrushColor(hdc, old_color);
                 // Normalized bars all reach the top, which leaves the selected one's
                 // backing fill covered, so it gets an outline as well.
                 if selected {

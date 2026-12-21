@@ -14,6 +14,7 @@
 
 mod dialog;
 mod menu;
+mod tags;
 mod time_view;
 mod tree;
 
@@ -22,7 +23,7 @@ use std::collections::HashSet;
 
 use pt_core::stats::graph::{Bar, Period};
 use pt_core::stats::{self, Accumulation, Filter};
-use pt_core::{Date, NodeId, Tree};
+use pt_core::{Date, NodeId, Tag, Tree};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::Controls::{
@@ -184,7 +185,7 @@ struct Stats {
     end_picker: HWND,
     tip: Option<TrackingTip>,
     images: HIMAGELIST,
-    tag_brushes: Vec<Brush>,
+    tag_catalog: Vec<Tag>,
     white: Brush,
     grey: Brush,
     selected_brush: Brush,

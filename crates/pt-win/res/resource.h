@@ -69,6 +69,7 @@
 #define IDC_LIST_TAGTIME                1046
 #define IDC_INPUT_PROMPT                1047
 #define IDC_INPUT_TEXT                  1048
+#define IDC_ADD_TAG                     1049
 #define IDC_STATIC                      -1
 
 // Next default values for new objects

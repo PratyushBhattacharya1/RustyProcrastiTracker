@@ -3,8 +3,11 @@
 use pt_core::stats::graph;
 use pt_core::stats::{self, Accumulation, Filter, View};
 use pt_core::{NodeId, Settings, Tree};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{FillRect, PatBlt, ROP_CODE, SelectObject};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    DC_BRUSH, FillRect, GetDCBrushColor, GetStockObject, HBRUSH, PatBlt, ROP_CODE, SelectObject,
+    SetDCBrushColor,
+};
 use windows::Win32::UI::Controls::{
     CDDS_ITEMPOSTPAINT, CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW,
     CDRF_NOTIFYPOSTPAINT, HTREEITEM, NMTVCUSTOMDRAW, TVIS_EXPANDED, TVIS_SELECTED,
@@ -288,29 +291,25 @@ impl Stats {
         // SAFETY: the item's device context, for the length of this notification; the
         // brush selected into it is put back.
         unsafe {
-            let mut old = None;
-            for (tag, tag_seconds) in acc.tags(node).iter().enumerate() {
-                if *tag_seconds == 0 {
-                    continue;
-                }
-                let Some(brush) = self.tag_brushes.get(tag) else {
+            let brush = GetStockObject(DC_BRUSH);
+            let old = SelectObject(hdc, brush);
+            let old_color = GetDCBrushColor(hdc);
+            for (tag, tag_seconds) in acc.tags(node) {
+                let Some(tag) = self.tag_catalog.get(tag) else {
                     continue;
                 };
-                let width = (total / seconds as f64 * *tag_seconds as f64) as i32;
+                SetDCBrushColor(hdc, COLORREF(tag.color.to_colorref()));
+                let width = (total / seconds as f64 * tag_seconds as f64) as i32;
                 if dark {
                     rc.right = rc.left + width;
-                    FillRect(hdc, &rc, brush.0);
-                    rc.left = rc.right;
-                    continue;
+                    FillRect(hdc, &rc, HBRUSH(brush.0));
+                } else {
+                    let _ = PatBlt(hdc, rc.left, rc.top, width, rc.bottom - rc.top, AND_PATTERN);
                 }
-                let previous = SelectObject(hdc, brush.0.into());
-                old.get_or_insert(previous);
-                let _ = PatBlt(hdc, rc.left, rc.top, width, rc.bottom - rc.top, AND_PATTERN);
                 rc.left += width;
             }
-            if let Some(old) = old {
-                SelectObject(hdc, old);
-            }
+            SetDCBrushColor(hdc, old_color);
+            SelectObject(hdc, old);
         }
     }
 

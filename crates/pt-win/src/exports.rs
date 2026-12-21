@@ -143,10 +143,10 @@ fn lost_in_export(report: &ExportReport) -> Option<String> {
             report.skipped_days
         ));
     }
-    if report.skipped_tags > 0 {
+    if !report.skipped_tags.is_empty() {
         lost.push(format!(
-            "{} tags past the fifteenth were left out.",
-            report.skipped_tags
+            "Tags past the fifteenth were left out: {}.",
+            report.skipped_tags.join(", ")
         ));
     }
     if report.shortened_tag_names > 0 {
