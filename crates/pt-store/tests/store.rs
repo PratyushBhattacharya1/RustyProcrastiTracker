@@ -6,8 +6,8 @@ use pt_gen::{Preset, generate};
 use pt_legacy::compare::{CompareOptions, compare};
 use pt_legacy::{DayStamp, cull};
 use pt_store::{
-    DB_FILE, Error, LEGACY_FILE, Origin, Store, export_legacy, import_legacy, legacy,
-    open_or_import, schema,
+    DB_FILE, Error, LEGACY_FILE, Origin, Store, export_database, export_legacy, import_legacy,
+    legacy, open_or_import, read_database, schema,
 };
 
 /// A fresh folder under the system temp folder, removed when dropped.
@@ -508,9 +508,9 @@ fn an_empty_tree_round_trips() {
     assert_eq!(reload(&dir.path(DB_FILE)).tree.node_count(), 1);
 }
 
-#[test]
-fn large_key_ranges_load_in_parallel_and_completely() {
-    // Keys this far apart make the load split day records across several readers.
+/// A database with keys far enough apart that a load splits its day records across
+/// several readers, and how many day records it has.
+fn spread_out_keys() -> (Database, usize) {
     let mut b = pt_core::TreeBuilder::new(1, "", true);
     let mut expected_days = 0;
     let mut key = 1u32;
@@ -536,11 +536,16 @@ fn large_key_ranges_load_in_parallel_and_completely() {
     expected_days += 2;
     let (tree, report) = b.build();
     assert!(report.is_clean(), "{report:?}");
-    let mut db = Database {
+    let db = Database {
         settings: Settings::default(),
         tree,
     };
+    (db, expected_days)
+}
 
+#[test]
+fn large_key_ranges_load_in_parallel_and_completely() {
+    let (mut db, expected_days) = spread_out_keys();
     let dir = TempDir::new("parallel");
     let path = dir.path(DB_FILE);
     drop(Store::create(&path, &mut db).unwrap());
@@ -716,4 +721,172 @@ fn settings_are_clamped_before_load_time_culling() {
         open_or_import(&dir.0).unwrap().db.settings.cull_seconds,
         3600
     );
+}
+
+#[test]
+fn exports_read_back_the_same_in_either_format() {
+    let dir = TempDir::new("export");
+    let (db, _) = import_legacy(&generated(Preset::Tiny));
+    let expected = export_legacy(&db).0;
+    for name in ["view.sqlite", "view.PT", "view.pt", "view"] {
+        let path = dir.path(name);
+        let mut copy = db.clone();
+        let report = export_database(&path, &mut copy).unwrap();
+        assert!(copy.tree.changes().is_empty(), "{name}");
+        assert_eq!(
+            report.is_some(),
+            name.to_lowercase().ends_with(".pt"),
+            "{name}"
+        );
+        assert!(!dir.path(&format!("{name}.exporting")).exists(), "{name}");
+        let back = read_database(&path).unwrap();
+        assert_same(&expected, &export_legacy(&back).0);
+        assert_eq!(back.settings, db.settings, "{name}");
+    }
+    // The SQLite one is a database the app can open as its own.
+    assert_same(
+        &expected,
+        &export_legacy(&reload(&dir.path("view.sqlite"))).0,
+    );
+}
+
+#[test]
+fn an_export_replaces_the_old_file_and_its_stale_log() {
+    let dir = TempDir::new("replace");
+    let files = || {
+        let mut names: Vec<_> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let path = dir.path("view.sqlite");
+    let mut old = Database::default();
+    old.tree.insert_path(&["old"]);
+    export_database(&path, &mut old).unwrap();
+    std::fs::write(dir.path("view.sqlite-wal"), vec![0x42u8; 4096]).unwrap();
+    std::fs::write(dir.path("view.sqlite-shm"), vec![0x42u8; 4096]).unwrap();
+
+    let mut new = Database::default();
+    new.tree.insert_path(&["new"]);
+    export_database(&path, &mut new).unwrap();
+    assert_eq!(files(), ["view.sqlite"]);
+    let back = read_database(&path).unwrap();
+    assert!(back.tree.find_path(&["new"]).is_some());
+    assert!(back.tree.find_path(&["old"]).is_none());
+
+    // A failed export leaves the old file alone, the log beside it included, which may
+    // hold its latest saves.
+    let blocked = dir.path("blocked.sqlite");
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(dir.path("blocked.sqlite-wal"), vec![0x42u8; 4096]).unwrap();
+    std::fs::write(dir.path("blocked.sqlite-shm"), vec![0x43u8; 4096]).unwrap();
+    assert!(export_database(&blocked, &mut new).is_err());
+    assert!(blocked.is_dir());
+    assert_eq!(
+        std::fs::read(dir.path("blocked.sqlite-wal")).unwrap(),
+        vec![0x42u8; 4096]
+    );
+    assert_eq!(
+        std::fs::read(dir.path("blocked.sqlite-shm")).unwrap(),
+        vec![0x43u8; 4096]
+    );
+    assert_eq!(
+        files(),
+        [
+            "blocked.sqlite",
+            "blocked.sqlite-shm",
+            "blocked.sqlite-wal",
+            "view.sqlite"
+        ]
+    );
+}
+
+#[test]
+fn reading_another_database_changes_nothing_and_refuses_strangers() {
+    let dir = TempDir::new("read");
+    // Characters a URI has to escape.
+    let path = dir.path(
+        "other #1 %20?.sqlite"
+            .replace('?', if cfg!(windows) { "" } else { "?" })
+            .as_str(),
+    );
+    let (mut db, _) = import_legacy(&generated(Preset::Tiny));
+    drop(Store::create(&path, &mut db).unwrap());
+    let before = std::fs::read(&path).unwrap();
+    let read = read_database(&path).unwrap();
+    assert_eq!(read.tree.shape(), db.tree.shape());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = path.clone().into_os_string();
+        sidecar.push(suffix);
+        assert!(!Path::new(&sidecar).exists(), "{suffix} left behind");
+    }
+    // With a log beside it, the log is read, saves in it included.
+    let mut store = Store::open(&path).unwrap();
+    store
+        .connection()
+        .pragma_update(None, "wal_autocheckpoint", 0)
+        .unwrap();
+    db.tree.insert_path(&["only in the log"]);
+    store.save(&mut db).unwrap();
+    let read = read_database(&path).unwrap();
+    assert!(read.tree.find_path(&["only in the log"]).is_some());
+    drop(store);
+
+    let stranger = dir.path("stranger.sqlite");
+    let conn = rusqlite::Connection::open(&stranger).unwrap();
+    conn.execute_batch("CREATE TABLE t (x)").unwrap();
+    drop(conn);
+    assert!(matches!(read_database(&stranger), Err(Error::NotOurs)));
+    // An empty SQLite file is set up when the app opens it as its own, not here.
+    let empty = dir.path("empty.sqlite");
+    rusqlite::Connection::open(&empty)
+        .unwrap()
+        .execute_batch("VACUUM")
+        .unwrap();
+    let before = std::fs::read(&empty).unwrap();
+    assert!(matches!(read_database(&empty), Err(Error::NotOurs)));
+    assert_eq!(std::fs::read(&empty).unwrap(), before);
+
+    let text = dir.path("notes.txt");
+    std::fs::write(&text, b"not a database").unwrap();
+    assert!(matches!(read_database(&text), Err(Error::Legacy(_))));
+    assert!(read_database(&dir.path("missing.PT")).is_err());
+}
+
+#[test]
+fn reading_a_large_database_leaves_nothing_beside_it() {
+    // Large enough that its day records are read on several connections.
+    let (mut db, expected_days) = spread_out_keys();
+    let dir = TempDir::new("read-large");
+    let path = dir.path("other.sqlite");
+    drop(Store::create(&path, &mut db).unwrap());
+    let before = std::fs::read(&path).unwrap();
+    let read = read_database(&path).unwrap();
+    assert_eq!(read.tree.shape().days, expected_days);
+    assert_same(&export_legacy(&db).0, &export_legacy(&read).0);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = path.clone().into_os_string();
+        sidecar.push(suffix);
+        assert!(!Path::new(&sidecar).exists(), "{suffix} left behind");
+    }
+}
+
+#[test]
+fn a_pt_file_is_read_without_culling() {
+    let dir = TempDir::new("read-pt");
+    let mut original = generated(Preset::Tiny);
+    add_cullable_days(&mut original.root);
+    let path = dir.path("other.PT");
+    pt_legacy::write_file(&original, &path).unwrap();
+
+    let (imported, report) = import_legacy(&original);
+    assert!(report.culled.days_moved > 0);
+    let mut read = read_database(&path).unwrap();
+    assert!(read.tree.shape().days > imported.tree.shape().days);
+    read.tree.cull(imported.settings.cull_seconds);
+    assert_same(&export_legacy(&imported).0, &export_legacy(&read).0);
 }

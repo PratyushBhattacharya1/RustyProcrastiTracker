@@ -23,6 +23,29 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  installer:
+    name: Windows installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install NSIS if the runner lacks it
+        shell: pwsh
+        run: |
+          $default = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path $default)) {
+            choco install nsis --no-progress -y
+          }
+      - name: Build the installer
+        shell: pwsh
+        run: .\installer\build-installer.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ProcrastiTracker-installer
+          path: target/installer/*.exe
+          if-no-files-found: error
+
   # The data crates must stay portable for milestone 3 (Linux and macOS).
   portable:
     name: ${{ matrix.os }} (test)

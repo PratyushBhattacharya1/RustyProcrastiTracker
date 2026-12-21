@@ -9,12 +9,13 @@
 //! [`open_or_import`] is how the app starts: it opens `db.sqlite`, or creates it from
 //! the C++ app's `db.PT` in the same folder the first time (leaving `db.PT` alone), or
 //! starts empty. [`backup`] keeps a copy of the database for each day the app runs, and
-//! restores one.
+//! restores one. [`files`] reads other databases to merge in and writes exports.
 //!
 //! The schema is in [`schema`]. Besides the tables the app reads, it has two views for
 //! querying by hand: `node_paths` and `day_records`.
 
 pub mod backup;
+pub mod files;
 pub mod legacy;
 pub mod schema;
 
@@ -30,6 +31,7 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 
+pub use files::{export_database, read_database};
 pub use legacy::{ExportReport, ImportReport, export_legacy, import_legacy};
 
 /// The database file the app keeps in its data folder.
@@ -262,7 +264,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (db, report, complete) = load_all(&tx)?;
+        let (db, report, complete) = load_all(&tx, None)?;
         tx.rollback()?;
         self.saved_settings = complete.then(|| db.settings.clone());
         Ok((db, report))
@@ -337,7 +339,11 @@ const PARALLEL_KEY_SPAN: i64 = 16_384;
 const MAX_READERS: usize = 4;
 
 /// Reads everything [`Store::load`] returns, plus whether the file had every setting.
-fn load_all(conn: &Connection) -> Result<(Database, LoadReport, bool), Error> {
+///
+/// `uri` is the URI `conn` was opened with, if it was, so that the helper connections
+/// open the file the same way ([`files::read_database`] opens one as immutable, which
+/// leaves nothing beside it). Otherwise they open the file `conn` has open by name.
+fn load_all(conn: &Connection, uri: Option<&str>) -> Result<(Database, LoadReport, bool), Error> {
     let mut report = LoadReport::default();
     let (settings, complete) = load_settings(conn)?;
     let root = conn
@@ -379,18 +385,24 @@ fn load_all(conn: &Connection) -> Result<(Database, LoadReport, bool), Error> {
     // Day records are most of the work, so helper connections read them, a range of
     // node keys each, while this one reads the nodes. An in-memory database has no
     // file to open again, so it reads everything here.
-    let path = conn.path().filter(|p| !p.is_empty());
-    let readers = if path.is_some() {
+    let source = match uri {
+        Some(uri) => Some((uri, OpenFlags::SQLITE_OPEN_URI)),
+        None => conn
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(|p| (p, OpenFlags::empty())),
+    };
+    let readers = if source.is_some() {
         std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_READERS))
     } else {
         1
     };
     let ranges = day_ranges(conn, readers)?;
     let days: Vec<DayRows> = std::thread::scope(|s| -> Result<_, Error> {
-        let helpers: Vec<_> = match path {
-            Some(path) if ranges.len() > 1 => ranges
+        let helpers: Vec<_> = match source {
+            Some((name, flags)) if ranges.len() > 1 => ranges
                 .iter()
-                .map(|&range| s.spawn(move || read_days(&open_reader(path)?, range)))
+                .map(|&range| s.spawn(move || read_days(&open_reader(name, flags)?, range)))
                 .collect(),
             _ => Vec::new(),
         };
@@ -480,11 +492,12 @@ fn split_keys(lo: i64, hi: i64, parts: usize) -> Vec<(i64, i64)> {
         .collect()
 }
 
-/// A connection for reading day records alongside the main one.
-fn open_reader(path: &str) -> Result<Connection, Error> {
+/// A connection for reading day records alongside the main one: `name` is a file name,
+/// or a URI with [`OpenFlags::SQLITE_OPEN_URI`] in `flags`.
+fn open_reader(name: &str, flags: OpenFlags) -> Result<Connection, Error> {
     let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        name,
+        flags | OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_timeout(Duration::from_secs(5))?;
     Ok(conn)

@@ -114,6 +114,8 @@ const WM_REPAINT_TREES: u32 = WM_APP + 2;
 /// Posted to the dialog when the tag whose index is in `wparam` got renamed while the
 /// state was busy, so the tag lists still show its old name.
 const WM_SHOW_TAG_NAME: u32 = WM_APP + 3;
+/// Posted to the dialog when the database changed outside it.
+const WM_DATA_CHANGED: u32 = WM_APP + 4;
 
 const BAR_CLICK_PROMPT: &str = "Click a bar in the graph...";
 /// Pixels, at 96 dots per inch, between controls.
@@ -140,9 +142,36 @@ thread_local! {
     /// The first day of the range, kept from one opening to the next. The C++ app starts
     /// it at the oldest day in the database.
     static START: Cell<Option<Date>> = const { Cell::new(None) };
+    /// The filter the window last showed. The tray menu's "(view)" exports take it,
+    /// after the window closed too, as in the C++ app.
+    static VIEW: RefCell<Option<Filter>> = const { RefCell::new(None) };
     /// Set while this code moves the tree's selection itself.
     static SETTING_SELECTION: Cell<bool> = const { Cell::new(false) };
     static GRAPH_REGISTERED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What the tray menu's "(view)" exports take: what the window last showed, or, if it
+/// hasn't been open yet, every day up to today with nothing filtered out.
+pub fn view_filter(tree: &Tree) -> Filter {
+    VIEW.with_borrow(Clone::clone).unwrap_or_else(|| {
+        let today = local_now().date;
+        Filter {
+            first: stats::first_day(tree).map_or(today, |d| d.min(today)),
+            last: today,
+            tag: None,
+            text: String::new(),
+        }
+    })
+}
+
+/// Tells the window, if it is open, that the database changed under it (a merge), so
+/// it shows the new numbers.
+pub fn data_changed() {
+    let open = OPEN.get();
+    if !open.is_invalid() {
+        // SAFETY: posting only queues a message; a window that closed meanwhile drops it.
+        let _ = unsafe { PostMessageW(Some(open), WM_DATA_CHANGED, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 /// Opens the statistics window, or brings it to the front if it is open already.
@@ -334,6 +363,15 @@ extern "system" fn dialog_proc(
                 invalidate(s.tree);
                 invalidate(s.period_tree);
             });
+            1
+        }
+        WM_DATA_CHANGED => {
+            if with(Stats::render).is_none() {
+                // Busy, which a posted message shouldn't find it: try again.
+                // SAFETY: posts to our own dialog.
+                let _ =
+                    unsafe { PostMessageW(Some(dialog), WM_DATA_CHANGED, WPARAM(0), LPARAM(0)) };
+            }
             1
         }
         WM_SHOW_TAG_NAME => {
@@ -1182,6 +1220,7 @@ impl Stats {
     /// `rendertree`).
     fn render(&mut self) {
         let filter = self.filter.clone();
+        VIEW.set(Some(filter.clone()));
         let Some((acc, rows, scale)) = app::with(|app| {
             let tree = &app.db().tree;
             let acc = stats::accumulate(tree, &filter);

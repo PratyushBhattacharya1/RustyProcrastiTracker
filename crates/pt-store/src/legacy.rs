@@ -47,6 +47,13 @@ impl ImportReport {
 /// happens when the C++ app loads such a file. Settings out of their ranges are clamped
 /// before culling.
 pub fn import_legacy(legacy: &pt_legacy::Database) -> (Database, ImportReport) {
+    let (mut db, mut report) = convert_legacy(legacy);
+    report.culled = db.tree.cull(db.settings.cull_seconds);
+    (db, report)
+}
+
+/// [`import_legacy`] without the culling: the tree as the file holds it, repaired.
+pub(crate) fn convert_legacy(legacy: &pt_legacy::Database) -> (Database, ImportReport) {
     let mut report = ImportReport {
         version: legacy.version,
         ..ImportReport::default()
@@ -72,9 +79,8 @@ pub fn import_legacy(legacy: &pt_legacy::Database) -> (Database, ImportReport) {
         add_days(&mut builder, key, node, &mut report);
         stack.extend(node.children.iter().map(|c| (c, key)));
     }
-    let (mut tree, repairs) = builder.build();
+    let (tree, repairs) = builder.build();
     report.repairs = repairs;
-    report.culled = tree.cull(settings.cull_seconds);
     (Database { settings, tree }, report)
 }
 
