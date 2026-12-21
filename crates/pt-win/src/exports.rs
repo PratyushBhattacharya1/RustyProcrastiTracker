@@ -6,7 +6,8 @@
 //! The exports take what the statistics window last showed ([`stats::view_filter`]).
 //! A database export is a SQLite file the app can open or merge, unless its name ends in
 //! `.PT`, which makes it a file for the C++ app. Merging takes either kind, several at
-//! once, and refuses the database the app has open: that would double everything.
+//! once, and refuses the database the app has open and the C++ `db.PT` it started from:
+//! that would double everything. No export writes over either of them.
 
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -33,6 +34,10 @@ const HTML_FILES: &str = "HTML Files\0*.html;*.htm\0All Files\0*.*\0";
 const EXPORT_FILES: &str = "ProcrastiTracker Database Files\0*.sqlite\0\
     ProcrastiTracker C++ Database Files\0*.PT\0All Files\0*.*\0";
 const MERGE_FILES: &str = "ProcrastiTracker Database Files\0*.sqlite;*.PT\0All Files\0*.*\0";
+
+/// Why a file isn't merged in ([`app::App::is_own_database`]).
+const OWN_DATABASE: &str =
+    "that is the database ProcrastiTracker is using, or the C++ database it started from";
 
 thread_local! {
     /// Set while one of these commands runs. Its file dialog lets the tray menu start
@@ -62,11 +67,19 @@ pub fn export_html(owner: HWND) {
             return;
         };
         let page = app::with(|app| {
+            // Writing over the database would destroy it.
+            if app.is_own_database(&path) {
+                return None;
+            }
             let tree = &app.db().tree;
             let acc = core_stats::accumulate(tree, &stats::view_filter(tree));
-            export::html(tree, &acc)
+            Some(export::html(tree, &acc))
         });
         let Some(page) = page else {
+            return;
+        };
+        let Some(page) = page else {
+            refused(owner);
             return;
         };
         if let Err(e) = std::fs::write(&path, page) {
@@ -103,10 +116,7 @@ pub fn export_view(owner: HWND) {
             return;
         };
         let Some(mut view) = view else {
-            failed(
-                owner,
-                "That is the database ProcrastiTracker is using. Export to another file.",
-            );
+            refused(owner);
             return;
         };
         match export_database(&path, &mut view) {
@@ -169,10 +179,7 @@ pub fn merge(owner: HWND) {
         let mut merged = 0;
         for path in &paths {
             if app::with(|app| app.is_own_database(path)) == Some(true) {
-                problems.push(format!(
-                    "{}: that is the database ProcrastiTracker is using.",
-                    path.display()
-                ));
+                problems.push(format!("{}: {OWN_DATABASE}.", path.display()));
                 continue;
             }
             // Reading can take a moment; the app isn't borrowed meanwhile.
@@ -208,6 +215,15 @@ pub fn merge(owner: HWND) {
 
 fn failed(owner: HWND, text: &str) {
     message(Some(owner), text, MB_ICONERROR | MB_OK);
+}
+
+/// An export chose one of the app's own database files.
+fn refused(owner: HWND) {
+    failed(
+        owner,
+        "That is the database ProcrastiTracker is using, or the C++ database it started \
+         from. Export to another file.",
+    );
 }
 
 /// A filter list for the file dialogs: pairs of name and pattern, each ending in a

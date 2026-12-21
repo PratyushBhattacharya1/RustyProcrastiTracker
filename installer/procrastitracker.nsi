@@ -11,7 +11,8 @@
 ;   not Program Files (x86).
 ; - The app started from the finish page runs as the user, not elevated like the
 ;   installer: elevated, its hooks and window title reads behave differently.
-; - Starting with Windows is an option of its own (on by default).
+; - Starting with Windows is an option of its own (on by default). Unticking it removes
+;   the startup shortcut an earlier install made.
 ; - Uninstalling deletes the files it installed and then the folder if it is empty,
 ;   rather than the whole folder with whatever else ended up in it.
 
@@ -19,6 +20,7 @@ Unicode true
 
 !include "LogicLib.nsh"
 !include "MUI2.nsh"
+!include "Sections.nsh"
 !include "WinVer.nsh"
 !include "x64.nsh"
 
@@ -121,8 +123,18 @@ Section "Start Menu Shortcuts"
   CreateShortCut "$SMPROGRAMS\ProcrastiTracker\Database Files.lnk" "$APPDATA\procrastitrackerdbs\"
 SectionEnd
 
-Section "Start with Windows"
+Section "Start with Windows" SecStartup
   CreateShortCut "$SMSTARTUP\ProcrastiTracker.lnk" "$INSTDIR\procrastitracker.exe"
+SectionEnd
+
+; Unticked, it also removes the startup shortcut an earlier install (this one's or the
+; C++ app's) made, which would otherwise go on starting the app.
+Section "-Not starting with Windows"
+  SectionGetFlags ${SecStartup} $0
+  IntOp $0 $0 & ${SF_SELECTED}
+  ${If} $0 = 0
+    Delete "$SMSTARTUP\ProcrastiTracker.lnk"
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"

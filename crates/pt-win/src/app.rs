@@ -100,18 +100,24 @@ impl App {
         self.db.tree.merge_tree(&other.tree);
     }
 
-    /// Whether `path` is the database file this copy of the app has open, or one of the
-    /// files SQLite keeps beside it.
+    /// Whether `path` is one of this copy of the app's database files: the one it has
+    /// open, the files SQLite keeps beside it, or the C++ app's `db.PT` in the same
+    /// folder, which the first run imported. Merging one of them in would count its time
+    /// twice, and writing an export over one would lose what it holds.
     pub fn is_own_database(&self, path: &Path) -> bool {
         let Ok(path) = path.canonicalize() else {
             return false;
         };
         let own = self.data_dir.join(pt_store::DB_FILE);
-        ["", "-journal", "-wal", "-shm"].iter().any(|suffix| {
+        let open = ["", "-journal", "-wal", "-shm"].map(|suffix| {
             let mut name = own.clone().into_os_string();
             name.push(suffix);
-            Path::new(&name).canonicalize().is_ok_and(|p| p == path)
-        })
+            PathBuf::from(name)
+        });
+        let imported = self.data_dir.join(pt_store::LEGACY_FILE);
+        open.iter()
+            .chain([&imported])
+            .any(|name| name.canonicalize().is_ok_and(|p| p == path))
     }
 
     /// The sample timer fired: save if it is time, and ask for a sample.

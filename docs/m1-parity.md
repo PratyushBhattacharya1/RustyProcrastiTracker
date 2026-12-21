@@ -119,15 +119,17 @@ Data:
 12. **The HTML report escapes names** and leaves hidden nodes out. The C++ app prints
     names as they are, so a title with `<` in it breaks the page. It also prints a hidden
     node's time beside an empty name. A node whose only child has no time in the view
-    gets its numbers, where the C++ app prints just its name.
+    gets its numbers, where the C++ app prints just its name. Writing the report over
+    the database in use, or the `db.PT` it was imported from, is refused.
 13. **A database export is a SQLite file,** which this app can open or merge, unless its
     name ends in `.PT`, which writes a file for the C++ app. The new file replaces the
-    old one only once it is complete. Exporting over the database in use is refused.
-14. **Merging takes `.PT` and SQLite files,** refuses the database in use (that would
-    double everything), and saves straight away. A SQLite file is read without changing
-    it or leaving files beside it. As in the C++ app, the merged database is culled with
-    this one's setting, and new nodes start untagged and visible. Its tag numbers may
-    mean different tags.
+    old one only once it is complete. Exporting over the database in use, or the `db.PT`
+    it was imported from, is refused.
+14. **Merging takes `.PT` and SQLite files,** refuses the database in use and the `db.PT`
+    it was imported from (that would double everything), and saves straight away. A
+    SQLite file is read without changing it or leaving files beside it. As in the C++
+    app, the merged database is culled with this one's setting, and new nodes start
+    untagged and visible. Its tag numbers may mean different tags.
 
 Statistics window:
 
@@ -152,5 +154,6 @@ Installer:
     Program Files. It installs under the C++ app's name, registry keys and shortcuts, so
     it replaces an installed C++ app in its folder. The finish page starts the app as
     the user, not elevated like the installer. Starting with Windows is an option of its
-    own. Uninstalling removes the installed files and then the folder only if it is
-    empty, where the C++ uninstaller deletes the whole folder.
+    own, and unticking it removes the startup shortcut an earlier install made.
+    Uninstalling removes the installed files and then the folder only if it is empty,
+    where the C++ uninstaller deletes the whole folder.
