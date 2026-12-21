@@ -134,6 +134,14 @@ public static class Ui
         finally { Marshal.FreeHGlobal(input); }
     }
 
+    public static void TypeFileName(IntPtr edit, string text)
+    {
+        // Typing raises the edit notifications used by Explorer's filename combo.
+        Send(edit, 0x00B1, 0, new IntPtr(-1)); // EM_SETSEL
+        foreach (char character in text)
+            Send(edit, 0x0102, character, new IntPtr(1)); // WM_CHAR
+    }
+
     public static string ReadText(IntPtr window)
     {
         IntPtr buffer = Marshal.AllocHGlobal(1024);

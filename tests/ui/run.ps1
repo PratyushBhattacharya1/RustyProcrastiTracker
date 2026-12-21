@@ -71,7 +71,7 @@ function Select-Combo([IntPtr]$Window, [int]$Id, [int]$Index) {
 
 function Submit-FileDialog([IntPtr]$Dialog, [IntPtr]$Edit, [string]$Path) {
     [Ui]::Activate($Dialog)
-    [Ui]::Text($Edit, $Path)
+    [Ui]::TypeFileName($Edit, $Path)
     if ([Ui]::ReadText($Edit) -ne $Path) { throw 'The filename field did not keep the requested path' }
     [Ui]::Post((Find-Control $Dialog 1), [Ui]::Click, 0, [IntPtr]::Zero)
     Close-Wait $Dialog
@@ -81,7 +81,14 @@ function Save-Export([int]$Command, [string]$Title, [string]$Path) {
     [Ui]::Post($main, [Ui]::Command, $Command, [IntPtr]::Zero)
     $save = Find-Window '#32770' $Title
     Submit-FileDialog $save (Find-FileNameEdit $save) $Path
-    [void](Wait-For "the $(Split-Path -Leaf $Path) export file" { Test-Path -LiteralPath $Path -PathType Leaf })
+    try {
+        [void](Wait-For "the $(Split-Path -Leaf $Path) export file" { Test-Path -LiteralPath $Path -PathType Leaf })
+    }
+    catch {
+        $files = Get-ChildItem -LiteralPath $scratch -File
+        Write-Host "Scratch files: $($files.Name -join ', ')"
+        throw
+    }
     [void][Ui]::Send($main, 0, 0, [IntPtr]::Zero) # Wait for the export handler to finish.
 }
 
