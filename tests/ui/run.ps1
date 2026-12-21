@@ -42,10 +42,10 @@ function Find-Control([IntPtr]$Window, [int]$Id) {
     }
 }
 
-function Find-FileNameEdit([IntPtr]$Dialog, [string]$DefaultName = "") {
+function Find-FileNameEdit([IntPtr]$Dialog) {
     try {
         Wait-For 'the filename field' {
-            $field = [Ui]::FileNameEdit($Dialog, $DefaultName)
+            $field = [Ui]::FileNameEdit($Dialog)
             if ($field -ne [IntPtr]::Zero) { $field }
         }
     }
@@ -77,10 +77,10 @@ function Submit-FileDialog([IntPtr]$Dialog, [IntPtr]$Edit, [string]$Path) {
     Close-Wait $Dialog
 }
 
-function Save-Export([int]$Command, [string]$Title, [string]$DefaultName, [string]$Path) {
+function Save-Export([int]$Command, [string]$Title, [string]$Path) {
     [Ui]::Post($main, [Ui]::Command, $Command, [IntPtr]::Zero)
     $save = Find-Window '#32770' $Title
-    Submit-FileDialog $save (Find-FileNameEdit $save $DefaultName) $Path
+    Submit-FileDialog $save (Find-FileNameEdit $save) $Path
     [void](Wait-For "the $(Split-Path -Leaf $Path) export file" { Test-Path -LiteralPath $Path -PathType Leaf })
     [void][Ui]::Send($main, 0, 0, [IntPtr]::Zero) # Wait for the export handler to finish.
 }
@@ -171,12 +171,12 @@ try {
     Write-Host 'HTML and SQLite exports keep the filtered view'
     $html = Join-Path $scratch 'view.html'
     $sqlite = Join-Path $scratch 'view.sqlite'
-    Save-Export 0x4548 'Save Exported HTML File As...' 'procrastitracker_report.html' $html # EH
+    Save-Export 0x4548 'Save Exported HTML File As...' $html # EH
     $page = [IO.File]::ReadAllText($html)
     if (-not $page.Contains($visible) -or $page.Contains($filtered)) {
         throw 'HTML export did not contain the filtered view'
     }
-    Save-Export 0x4546 'Save Exported Database View As...' 'exported_view.sqlite' $sqlite # EF
+    Save-Export 0x4546 'Save Exported Database View As...' $sqlite # EF
     Run-Tool $python @($dbScript, 'export', $sqlite)
 
     Write-Host 'Merge a .PT file and a SQLite file from the open dialog'
