@@ -1,0 +1,91 @@
+"""Seed and check disposable databases for the Windows UI tests."""
+
+import sqlite3
+import sys
+from contextlib import closing
+from datetime import date, timedelta
+from pathlib import Path
+
+
+def seconds(db, condition, values=()):
+    return db.execute(
+        "SELECT coalesce(sum(active_seconds), 0) FROM day_records WHERE " + condition,
+        values,
+    ).fetchone()[0]
+
+
+def seed(db):
+    with db:
+        db.executemany(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+            [
+                ("sample_seconds", 1),
+                ("idle_seconds", 3600),
+                ("away_dialog_minutes", 100),
+                ("away_auto_minutes", 0),
+                ("cull_seconds", 0),
+                ("min_filter_minutes", 0),
+            ],
+        )
+        today = date.today()
+        fixtures = (
+            ("UI fixture visible", date(2020, 1, 2)),
+            ("UI fixture filtered", date(2020, 1, 2)),
+            ("UI fixture this day", today),
+            ("UI fixture prior day", today - timedelta(days=1)),
+        )
+        for name, day in fixtures:
+            node = db.execute(
+                "INSERT INTO nodes (parent, name) "
+                "SELECT id, ? FROM nodes WHERE parent IS NULL",
+                (name,),
+            ).lastrowid
+            db.execute(
+                "INSERT INTO days VALUES (?, ?, 0, 600, 0, 0, 0, 0, 0)",
+                (node, int(day.strftime("%Y%m%d"))),
+            )
+
+
+def main():
+    action, filename, *args = sys.argv[1:]
+    path = Path(filename)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=" + (
+        "rw" if action == "seed" else "ro"
+    ), uri=True)) as db:
+        if action == "seed":
+            seed(db)
+        elif action == "sample":
+            # Check that the sampler kept both the executable and synthetic title.
+            print(seconds(db, "path = ?", (args[0],)))
+        elif action == "away":
+            if (seconds(db, "path = ?", ("Away - Commute or Travel",)) != 4900
+                    or seconds(db, "path LIKE 'Away - %'") != 4900):
+                raise SystemExit("Saved away time differed from the accepted duration")
+        elif action == "export":
+            # Verify that the export kept the selected row and its time.
+            rows = db.execute("SELECT path, active_seconds FROM day_records").fetchall()
+            if rows != [("UI fixture visible", 600)]:
+                raise SystemExit("SQLite export did not contain exactly the filtered 600 seconds")
+            if db.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+                raise SystemExit("SQLite export is damaged")
+        elif action == "merge":
+            # Distinct dates make opening either file twice fail this check.
+            query = (
+                "SELECT path, sum(active_seconds) FROM day_records "
+                "WHERE date = ? GROUP BY path"
+            )
+            for label, merge_date, filename in zip(
+                (".PT", "SQLite"), ("2020-02-03", "2020-03-02"), args, strict=True
+            ):
+                with closing(sqlite3.connect(Path(filename).as_uri() + "?mode=ro", uri=True)) as source:
+                    expected = dict(source.execute(query, (merge_date,)))
+                if not expected or dict(db.execute(query, (merge_date,))) != expected:
+                    raise SystemExit(f"Saved merge did not match the {label} input")
+            if seconds(db, "path = ?", ("UI fixture visible",)) != 600:
+                raise SystemExit("Merge did not preserve the original fixture")
+        else:
+            raise SystemExit("Unknown database check")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,203 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using Accessibility;
+
+public static class Ui
+{
+    public const uint Command = 0x0111;
+    public const uint Click = 0x00F5;
+
+    public const uint SetText = 0x000C;
+    public const uint QueryEndSession = 0x0011;
+    public const uint Away = 0x8001;
+    public const uint ComboSelect = 0x014E;
+
+    private delegate bool VisitWindow(IntPtr window, IntPtr arg);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Point { public int X, Y; }
+
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(VisitWindow visit, IntPtr arg);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr window, VisitWindow visit, IntPtr arg);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint from, uint to, bool attach);
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr window, ref Point point);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool PostMessage(IntPtr window, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr SendMessageTimeout(IntPtr window, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+    [DllImport("oleacc.dll")]
+    private static extern int AccessibleObjectFromWindow(IntPtr window, uint id, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IAccessible accessible);
+    [DllImport("oleacc.dll")]
+    private static extern int AccessibleChildren(IAccessible parent, int start, int count, [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 2)] object[] children, out int fetched);
+
+    public static IntPtr Find(int pid, string windowClass, string title)
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr window, IntPtr unused) {
+            int owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner != pid) return true;
+            var text = new StringBuilder(256);
+            GetClassName(window, text, text.Capacity);
+            if (text.ToString() != windowClass) return true;
+            if (!String.IsNullOrEmpty(title)) {
+                if (!IsWindowVisible(window)) return true;
+                text.Clear();
+                GetWindowText(window, text, text.Capacity);
+                if (text.ToString() != title) return true;
+            }
+            found = window;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    private static string ClassName(IntPtr window)
+    {
+        var name = new StringBuilder(256);
+        GetClassName(window, name, name.Capacity);
+        return name.ToString();
+    }
+
+    private static IEnumerable<IntPtr> Descendants(IntPtr window)
+    {
+        var children = new List<IntPtr>();
+        EnumChildWindows(window, delegate(IntPtr child, IntPtr unused) {
+            children.Add(child);
+            return true;
+        }, IntPtr.Zero);
+        return children;
+    }
+
+    public static IntPtr FileNameEdit(IntPtr dialog)
+    {
+        // The shell nests the filename edit under the combo or in a DirectUI pane.
+        foreach (var child in Descendants(dialog)) {
+            int id = GetDlgCtrlID(child);
+            if ((id == 0x3E9 || id == 0x480 || id == 0x47C) && ClassName(child) == "Edit" &&
+                IsWindowVisible(child)) return child;
+        }
+        return IntPtr.Zero;
+    }
+
+    public static string ControlTypes(IntPtr dialog)
+    {
+        // Diagnostic for differing Windows dialog layouts. Omit window text and paths.
+        var controls = new List<string>();
+        foreach (var child in Descendants(dialog))
+            if (IsWindowVisible(child)) controls.Add(ClassName(child) + ":0x" + GetDlgCtrlID(child).ToString("X"));
+        return String.Join(", ", controls);
+    }
+
+    public static void Activate(IntPtr window)
+    {
+        if (SetForegroundWindow(window)) return;
+        int owner;
+        uint foreground = GetWindowThreadProcessId(GetForegroundWindow(), out owner);
+        uint current = GetCurrentThreadId();
+        if (foreground == 0 || foreground == current || !AttachThreadInput(current, foreground, true)) return;
+        try { SetForegroundWindow(window); }
+        finally { AttachThreadInput(current, foreground, false); }
+    }
+
+    public static void Post(IntPtr window, uint msg, int w, IntPtr l)
+    {
+        if (!PostMessage(window, msg, new IntPtr(w), l)) throw new Win32Exception();
+    }
+
+    public static IntPtr Send(IntPtr window, uint msg, int w, IntPtr l)
+    {
+        IntPtr result;
+        // SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT
+        if (SendMessageTimeout(window, msg, new IntPtr(w), l, 0x22, 3000, out result) == IntPtr.Zero)
+            throw new InvalidOperationException("Window message did not complete: 0x" + msg.ToString("X"));
+        return result;
+    }
+
+    public static void Text(IntPtr window, string text)
+    {
+        IntPtr input = Marshal.StringToHGlobalUni(text);
+        try { Send(window, SetText, 0, input); }
+        finally { Marshal.FreeHGlobal(input); }
+    }
+
+    public static void TypeFileName(IntPtr edit, string text)
+    {
+        // Typing raises the edit notifications used by Explorer's filename combo.
+        Send(edit, 0x00B1, 0, new IntPtr(-1)); // EM_SETSEL
+        foreach (char character in text)
+            Send(edit, 0x0102, character, new IntPtr(1)); // WM_CHAR
+    }
+
+    public static string ReadText(IntPtr window)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(1024);
+        try {
+            int length = Send(window, 0x000D, 512, buffer).ToInt32(); // WM_GETTEXT
+            return Marshal.PtrToStringUni(buffer, length);
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    private static IAccessible Accessible(IntPtr window)
+    {
+        Guid iid = typeof(IAccessible).GUID;
+        IAccessible accessible;
+        // OBJID_CLIENT
+        Marshal.ThrowExceptionForHR(AccessibleObjectFromWindow(window, 0xFFFFFFFC, ref iid, out accessible));
+        return accessible;
+    }
+
+    private static IEnumerable<object> Children(IAccessible parent)
+    {
+        var children = new object[parent.accChildCount];
+        if (children.Length == 0) yield break;
+        int fetched;
+        Marshal.ThrowExceptionForHR(AccessibleChildren(parent, 0, children.Length, children, out fetched));
+        for (int i = 0; i < fetched; i++) yield return children[i];
+    }
+
+    // Tree view items are simple MSAA children. Do not print their titles.
+    public static int VisibleTreeRows(IntPtr window, string name)
+    {
+        var tree = Accessible(window);
+        int matches = 0;
+        foreach (object child in Children(tree)) {
+            if (child is int && tree.get_accName(child).EndsWith(" - " + name, StringComparison.Ordinal) &&
+                (Convert.ToInt32(tree.get_accState(child)) & 0x8000) == 0) matches++;
+        }
+        return matches;
+    }
+
+    public static void ClickTab(IntPtr window, string label)
+    {
+        var tabs = Accessible(window);
+        foreach (object child in Children(tabs)) {
+            var tab = child as IAccessible ?? tabs;
+            object id = child is IAccessible ? 0 : child;
+            if (tab.get_accName(id) != label) continue;
+            int x, y, width, height;
+            tab.accLocation(out x, out y, out width, out height, id);
+            var point = new Point { X = x + width / 2, Y = y + height / 2 };
+            if (!ScreenToClient(window, ref point)) throw new Win32Exception();
+            var lparam = new IntPtr((point.Y << 16) | (point.X & 0xffff));
+            Post(window, 0x0201, 1, lparam); // WM_LBUTTONDOWN
+            Post(window, 0x0202, 0, lparam); // WM_LBUTTONUP
+            return;
+        }
+        throw new InvalidOperationException("Tab missing: " + label);
+    }
+}

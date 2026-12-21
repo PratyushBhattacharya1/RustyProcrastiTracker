@@ -22,6 +22,14 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: cargo build --locked -p pt-win -p pt-gen -p pt-store --bins
+      - name: Drive the Windows UI
+        shell: powershell
+        timeout-minutes: 4
+        run: .\tests\ui\run.ps1
 
   installer:
     name: Windows installer
