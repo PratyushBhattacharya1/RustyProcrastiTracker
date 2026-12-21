@@ -74,9 +74,9 @@ In order. Each line gives the issues it closes, then what it does.
    and away dialog, the statistics window through MSAA, filtered HTML and SQLite exports,
    and merging .PT and SQLite files. Every later PR that changes the UI adds to them.
 2. **`m2/stats-split`: restructure the statistics window, no behaviour change.** No issues.
-   Splits `pt-win/src/stats.rs` (about 2,000 lines) into modules and moves the repeated
-   "busy, so skip or post again" handling into one helper. Most later PRs change this
-   window.
+   The statistics window's code lives in [`pt-win/src/stats/`](../crates/pt-win/src/stats/).
+   The dialog, trees, Edit menu and Time View have their own modules. Handlers that used
+   to post their own retries share a helper and keep the same retry rules.
 3. **`m2/fixes`: small fixes and regression tests.** #53 (case-insensitive substring filter
    for any language), and tests for #62, #72, #76 and #101.
 4. **`m2/tags`: tags without limits.** #97, #111, #26, and #37's "+ button". Any number of
