@@ -20,6 +20,8 @@ pub mod graph;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
+use caseless::{Caseless, default_case_fold_str};
+
 use crate::{Date, Day, MAX_TAGS, NodeId, Tree};
 
 /// Seconds per tag, indexed by tag number.
@@ -48,7 +50,7 @@ pub struct Filter {
     pub last: Date,
     /// Only nodes with this tag, going by [`Tree::effective_tag`].
     pub tag: Option<u8>,
-    /// Only nodes whose name, or an ancestor's, contains this, ignoring ASCII case.
+    /// Only nodes whose name, or an ancestor's, contains this after Unicode case folding.
     pub text: String,
 }
 
@@ -153,6 +155,8 @@ fn counted(tree: &Tree, filter: &Filter) -> Counted {
     let mut tag = vec![0u8; bound];
     let mut matches = vec![false; bound];
     let mut counts = vec![false; bound];
+    let needle = default_case_fold_str(&filter.text);
+    let mut folded_name = String::new();
     for &id in &order {
         let node = tree.node(id);
         let (parent_tag, parent_matches) = match node.parent() {
@@ -165,7 +169,15 @@ fn counted(tree: &Tree, filter: &Filter) -> Counted {
         } else {
             parent_tag
         };
-        matches[i] = parent_matches || contains_ignore_ascii_case(node.name(), &filter.text);
+        matches[i] = parent_matches
+            || needle.is_empty()
+            || if node.name().is_ascii() {
+                contains_ignore_ascii_case(node.name(), &needle)
+            } else {
+                folded_name.clear();
+                folded_name.extend(node.name().chars().default_case_fold());
+                folded_name.contains(&needle)
+            };
         counts[i] = matches[i] && filter.tag.is_none_or(|t| t == tag[i]);
     }
     Counted { order, tag, counts }
@@ -599,6 +611,39 @@ mod tests {
     }
 
     #[test]
+    fn text_filter_uses_unicode_case_folding() {
+        for (name, needle, matches) in [
+            ("Не в СЕБЕ", "себе", true),
+            ("Berliner Straße", "STRASSE", true),
+            ("ΠΡΩΤΟΣ", "πρωτος", true), // Final sigma and normal sigma fold together.
+            ("Main.rs", "MAIN.Rſ", true), // The Unicode needle can fold to ASCII.
+            ("CAFÉ", "cafe", false),
+        ] {
+            let mut tree = Tree::new();
+            let leaf = tree.insert_path(&[name, "entry"]);
+            let other = tree.insert_path(&["unrelated"]);
+            tree.add_day(leaf, day("2026-12-01", 600, 300));
+            tree.add_day(other, day("2026-12-01", 600, 60));
+
+            let acc = accumulate(
+                &tree,
+                &Filter {
+                    text: needle.into(),
+                    ..everything()
+                },
+            );
+            let expected = if matches { 300 } else { 0 };
+            assert_eq!(
+                acc.seconds(leaf),
+                expected,
+                "{name:?} with filter {needle:?}"
+            );
+            assert_eq!(acc.seconds(tree.root()), expected);
+            assert_eq!(acc.seconds(other), 0);
+        }
+    }
+
+    #[test]
     fn start_comes_from_the_newest_day_of_leaves_and_chains() {
         let (tree, [chrome, pr, _, code, main, _]) = sample();
         let acc = accumulate(&tree, &everything());
@@ -796,6 +841,55 @@ mod tests {
         assert_eq!(quick_range(10, monday, None).unwrap().0, monday);
         let leap = date("2028-02-29");
         assert_eq!(quick_range(9, leap, None).unwrap().0, date("2027-03-01"));
+    }
+
+    #[test]
+    fn quick_ranges_cross_the_month_and_year_boundaries() {
+        for (today, index, first) in [
+            // #62: rolling ranges can begin before the first day of the month.
+            ("2021-03-03", 3, "2021-02-25"),
+            ("2021-03-03", 4, "2021-02-18"),
+            ("2021-03-03", 6, "2021-02-01"),
+            ("2021-03-03", 7, "2020-12-03"),
+            // #72: on January 8, Last 7 Days stays in January, but longer ranges cross over.
+            ("2021-01-08", 3, "2021-01-02"),
+            ("2021-01-08", 4, "2020-12-26"),
+            ("2021-01-08", 6, "2020-12-09"),
+            ("2021-01-08", 7, "2020-10-10"),
+            // #76: April 1, 2021 was a Thursday, and that week's Monday was in March.
+            ("2021-04-01", 2, "2021-03-29"),
+        ] {
+            assert_eq!(
+                quick_range(index, date(today), None),
+                Some((date(first), date(today))),
+                "{} on {today}",
+                QUICK_RANGES[index],
+            );
+        }
+    }
+
+    #[test]
+    fn yesterday_on_new_years_day_counts_only_december_31() {
+        // #101: yesterday crosses into the previous year, with both ends on December 31.
+        let today = date("2023-01-01");
+        let (first, last) = quick_range(1, today, None).unwrap();
+        assert_eq!((first, last), (date("2022-12-31"), date("2022-12-31")));
+
+        let mut tree = Tree::new();
+        let node = tree.insert_path(&["editor"]);
+        tree.add_day(node, day("2022-12-30", 600, 100));
+        tree.add_day(node, day("2022-12-31", 600, 200));
+        tree.add_day(node, day("2023-01-01", 600, 300));
+        let acc = accumulate(
+            &tree,
+            &Filter {
+                first,
+                last,
+                ..everything()
+            },
+        );
+        assert_eq!(acc.seconds(node), 200);
+        assert_eq!(acc.days().keys().copied().collect::<Vec<_>>(), [first]);
     }
 
     #[test]

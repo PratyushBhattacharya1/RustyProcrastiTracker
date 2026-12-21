@@ -29,7 +29,7 @@ def seed(db):
         )
         today = date.today()
         fixtures = (
-            ("UI fixture visible", date(2020, 1, 2)),
+            ("UI fixture СЕБЕ", date(2020, 1, 2)),
             ("UI fixture filtered", date(2020, 1, 2)),
             ("UI fixture this day", today),
             ("UI fixture prior day", today - timedelta(days=1)),
@@ -64,7 +64,7 @@ def main():
         elif action == "export":
             # Verify that the export kept the selected row and its time.
             rows = db.execute("SELECT path, active_seconds FROM day_records").fetchall()
-            if rows != [("UI fixture visible", 600)]:
+            if rows != [("UI fixture СЕБЕ", 600)]:
                 raise SystemExit("SQLite export did not contain exactly the filtered 600 seconds")
             if db.execute("PRAGMA integrity_check").fetchone() != ("ok",):
                 raise SystemExit("SQLite export is damaged")
@@ -81,7 +81,7 @@ def main():
                     expected = dict(source.execute(query, (merge_date,)))
                 if not expected or dict(db.execute(query, (merge_date,))) != expected:
                     raise SystemExit(f"Saved merge did not match the {label} input")
-            if seconds(db, "path = ?", ("UI fixture visible",)) != 600:
+            if seconds(db, "path = ?", ("UI fixture СЕБЕ",)) != 600:
                 raise SystemExit("Merge did not preserve the original fixture")
         else:
             raise SystemExit("Unknown database check")

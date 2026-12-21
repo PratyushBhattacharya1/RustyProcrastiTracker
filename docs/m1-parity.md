@@ -156,6 +156,9 @@ Statistics window:
 20. **Sizes in pixels scale with the monitor's DPI:** the minimum bar width and the
     window's minimum size.
 
+Milestone 2 uses Unicode case folding for the statistics substring filter. It matches
+Cyrillic and other scripts regardless of case, including folds such as `ß` to `ss`.
+
 Installer:
 
 21. **The installer is for 64-bit Windows 10 and newer,** and a new install goes to
