@@ -105,11 +105,15 @@ try {
     $dbTool = Join-Path $BinDir 'pt-db.exe'
     $basePt = Join-Path $scratch 'base.PT'
     $mergePt = Join-Path $scratch 'merge.PT'
+    $legacyReference = Join-Path $scratch 'legacy-reference.sqlite'
+    $sqliteFixturePt = Join-Path $scratch 'sqlite-fixture.PT'
     $mergeSqlite = Join-Path $scratch 'merge.sqlite'
     Run-Tool $gen @('generate', '--preset', 'tiny', '--days', '1', '--end', '2020-01-02', '--out', $basePt) | Out-Null
     Run-Tool $gen @('generate', '--preset', 'tiny', '--days', '1', '--end', '2020-02-03', '--out', $mergePt) | Out-Null
     Run-Tool $dbTool @('import', $basePt, $db) | Out-Null
-    Run-Tool $dbTool @('import', $mergePt, $mergeSqlite) | Out-Null
+    Run-Tool $gen @('generate', '--preset', 'tiny', '--days', '1', '--end', '2020-03-02', '--out', $sqliteFixturePt) | Out-Null
+    Run-Tool $dbTool @('import', $mergePt, $legacyReference) | Out-Null
+    Run-Tool $dbTool @('import', $sqliteFixturePt, $mergeSqlite) | Out-Null
     Run-Tool $python @($dbScript, 'seed', $db)
 
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $BinDir 'procrastitracker.exe'))
@@ -165,7 +169,11 @@ try {
     [Ui]::ClickTab($tabs, 'Statistics')
     [void](Wait-For 'the Statistics tab to show' { [Ui]::IsWindowVisible($tree) })
     Select-Combo $stats 1039 0 # Today
-    [void](Wait-For 'the date filter to remove historical rows' { [Ui]::VisibleTreeRows($tree, $visible) -eq 0 })
+    [void](Wait-For 'Today to show only current fixture rows' {
+        [Ui]::VisibleTreeRows($tree, 'UI fixture this day') -eq 1 -and
+        [Ui]::VisibleTreeRows($tree, 'UI fixture prior day') -eq 0 -and
+        [Ui]::VisibleTreeRows($tree, $visible) -eq 0
+    })
     Select-Combo $stats 1039 10 # All Time
     [void](Wait-For 'All Time to restore historical rows' { [Ui]::VisibleTreeRows($tree, $visible) -eq 1 })
     [Ui]::Text((Find-Control $stats 1019), $visible)
@@ -193,7 +201,7 @@ try {
         Submit-FileDialog $open (Find-FileNameEdit $open) $path
     }
     [void][Ui]::Send($main, 0, 0, [IntPtr]::Zero)
-    Run-Tool $python @($dbScript, 'merge', $db, $mergeSqlite)
+    Run-Tool $python @($dbScript, 'merge', $db, $legacyReference, $mergeSqlite)
 
     [Ui]::Post($main, [Ui]::Command, 0x4558, [IntPtr]::Zero) # EX
     if (-not $app.WaitForExit(10000) -or $app.ExitCode -ne 0) { throw 'Test app did not exit cleanly' }
