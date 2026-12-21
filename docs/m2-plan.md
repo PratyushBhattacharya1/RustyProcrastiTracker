@@ -17,7 +17,7 @@ manual test.
 | Tracking controls: pausing, tray clicks, what counts as idle | 6 | PRs 9, 10; controllers are already in milestone 1 |
 | Seeing time: timeline, time of day, filters | 5 | PRs 5, 13, 14 (and PR 12 for the TODO's graph items) |
 | Getting data out: reading the database, SQLite, CSV, JSON | 4 | PR 11; `db.sqlite` is already readable |
-| Quick Set date ranges across a year boundary | 4 | Settled; PR 3 adds the tests |
+| Quick Set date ranges across a month or year boundary | 4 | Settled; regression tests in PR 3 |
 | Browsers' URLs | 2 | Chrome and Edge in milestone 1; Firefox in milestone 3 |
 | Fixing mistakes: a double merge, deleting | 2 | PR 6 |
 | Rewriting window titles before they are stored | 1, plus TODO | PR 7 |
@@ -39,7 +39,7 @@ the manual test at the end of milestone 2 checks the rest.
 | #67, #73, #109, #115, #116 Database corrupt or lost, days gone | Saves are SQLite transactions in WAL mode and write only what changed; a daily backup; a damaged file offers the latest backup. No more `db_TEMP.~PT` rename sequence. |
 | #118 Undercounting, #89 statistics window hangs | DDE is gone (the cause the #118 reporter found). Chrome and Edge are read through UI Automation with time limits, on the sampler thread. |
 | #105 Disk full: an error every two seconds | A failing save warns once. |
-| #62, #72, #76, #101 Quick Set ranges wrong across a year | Ranges use real calendar dates, not the C++ app's 512-day years. PR 3 adds tests on January 1 and 8. |
+| #62, #72, #76, #101 Quick Set ranges wrong across a month or year | Ranges use calendar dates. PR 3 covers rolling ranges, Yesterday on January 1 and Since Monday Morning across a month boundary. |
 | #28, #104, #114 Select several nodes and tag them | Multi-select (Ctrl, Shift, Ctrl+A) and the T key, from upstream's last commits. |
 | #4 Delete a record | Edit > Delete. Deleting only a date range's time is PR 6. |
 | #39 Controller input resets the away timer | Controllers share the "last input" time. |
@@ -48,7 +48,7 @@ the manual test at the end of milestone 2 checks the rest.
 | #36 Elevated apps tracked partly | Elevated apps' samples are kept. Whether their input counts are seen is a manual-test check. |
 | #55 Double-clicking the tray icon freezes the system | Never reproduced upstream. PR 10 changes the tray clicks; the manual test checks it. |
 | #19, #54, #77 Reading the database | Partly: `db.sqlite` is a documented, open format. PR 11 adds the schema document and CSV and JSON exports. |
-| #53 Non-English text | Partly: the HTML export declares UTF-8. The substring filter still ignores case for ASCII only: PR 3. |
+| #53 Non-English text | The HTML export declares UTF-8. PR 3 makes the substring filter ignore case in Unicode text. |
 
 ## Not planned
 
@@ -76,8 +76,9 @@ In order. Each line gives the issues it closes, then what it does.
    The statistics window's code lives in [`pt-win/src/stats/`](../crates/pt-win/src/stats/).
    The dialog, trees, Edit menu and Time View have their own modules. Handlers that used
    to post their own retries share a helper and keep the same retry rules.
-3. **`m2/fixes`: small fixes and regression tests.** #53 (case-insensitive substring filter
-   for any language), and tests for #62, #72, #76 and #101.
+3. **`m2/fixes`: small fixes and regression tests.** #53. The statistics substring filter
+   uses Unicode case folding. The Windows UI test filters a Cyrillic title and checks the
+   exports. Core tests cover the reported Quick Set dates for #62, #72, #76 and #101.
 4. **`m2/tags`: tags without limits.** #97, #111, #26, and #37's "+ button". Any number of
    tags, added, removed, renamed and recoloured (a colour picker). Context menus on the tag
    list and the tree. Merging matches tags by name instead of number. A `.PT` export keeps
