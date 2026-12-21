@@ -11,6 +11,7 @@
 #define IDI_PROCRASTITRACKER            107
 #define IDD_PROPPAGE_LARGE              107
 #define IDD_INPUTBOX                    108
+#define IDD_FILTERS                     109
 #define IDR_MAINFRAME                   128
 #define IDR_RT_MANIFEST1                129
 #define IDB_BITMAP1                     131
@@ -70,6 +71,13 @@
 #define IDC_INPUT_PROMPT                1047
 #define IDC_INPUT_TEXT                  1048
 #define IDC_ADD_TAG                     1049
+#define IDC_FILTERS                     1050
+#define IDC_INCLUDE_TAGS                1051
+#define IDC_EXCLUDE_TAGS                1052
+#define IDC_PROGRAM                     1053
+#define IDC_EXCLUDE_HIDDEN              1054
+#define IDC_CLEAR_FILTERS               1055
+#define IDC_CLEAR_GRAPH_FOCUS           1056
 #define IDC_STATIC                      -1
 
 // Next default values for new objects

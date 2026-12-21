@@ -10,8 +10,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
 use windows::Win32::UI::Controls::{
-    BST_UNCHECKED, CheckDlgButton, HIMAGELIST, ILC_COLOR32, ImageList_Add, ImageList_Create,
-    ImageList_Destroy,
+    HIMAGELIST, ILC_COLOR32, ImageList_Add, ImageList_Create, ImageList_Destroy,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -29,14 +28,13 @@ use crate::controls::{
 use crate::dialogs;
 use crate::util::message;
 
-use super::{
-    MAIN, SETTING_SELECTION, Stats, dialog::IDC_TAG_FILTER, dpi_scale, menu, with, with_ref,
-};
+use super::{MAIN, SETTING_SELECTION, Stats, dpi_scale, menu, with, with_ref};
 
 const ADD: usize = 1;
 const RENAME: usize = 2;
 const COLOR: usize = 3;
 const REMOVE: usize = 4;
+const FOCUS_GRAPH: usize = 5;
 const FIRST_TAG: usize = 10;
 
 thread_local! {
@@ -124,16 +122,9 @@ fn remove(dialog: HWND, index: usize) {
         return;
     }
     with(|s| {
-        if let Some(filter) = s.filter.tag {
-            if filter == index {
-                s.filter.tag = None;
-                // SAFETY: this check box belongs to the statistics dialog.
-                let _ = unsafe { CheckDlgButton(dialog, IDC_TAG_FILTER, BST_UNCHECKED) };
-            } else if filter > index {
-                s.filter.tag = Some(filter - 1);
-            }
-        }
+        s.filter.tags.remove_slot(index);
         s.sync_tags(Some(index.saturating_sub(1)));
+        s.update_filter_controls();
         s.render();
     });
 }
@@ -170,6 +161,7 @@ impl Stats {
         if let Some(index) = index.filter(|&index| index < self.tag_catalog.len()) {
             list_select(self.tags, index);
         }
+        self.update_filter_controls();
     }
 }
 
@@ -321,8 +313,21 @@ pub(super) fn context(dialog: HWND, control: HWND, position: LPARAM) -> bool {
             // SAFETY: point is writable and tree is our dialog's tree view.
             let _ = unsafe { ClientToScreen(tree, &mut point) };
             if let Some(popup) = Popup::new() {
+                let node = with_ref(|s| {
+                    tree_item(tree, item).and_then(|(param, _)| s.item_node(MAIN, param))
+                })
+                .flatten();
+                if node.is_some() {
+                    popup.item(FOCUS_GRAPH, w!("Focus &Time View on This Node"));
+                    popup.separator();
+                }
                 popup.add_tags(&catalog, None);
-                if let Some(tag) = popup.show(dialog, point).checked_sub(FIRST_TAG) {
+                let command = popup.show(dialog, point);
+                if command == FOCUS_GRAPH {
+                    if let Some(node) = node {
+                        with(|s| s.focus_graph(node));
+                    }
+                } else if let Some(tag) = command.checked_sub(FIRST_TAG) {
                     menu::apply_tag_index(tag);
                 }
             }

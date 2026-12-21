@@ -205,6 +205,31 @@ try {
     })
     if (-not [Ui]::SelectTreeRow($tree, $visible)) { throw 'Tagging fixture row is missing' }
     [Ui]::Post($stats, [Ui]::Command, 1035, [IntPtr]::Zero)
+    Write-Host 'Include and exclude a custom tag in Statistics'
+    [Ui]::Post($stats, [Ui]::Command, 1050, [IntPtr]::Zero)
+    $filters = Find-Window '#32770' 'Statistics Filters'
+    [void][Ui]::Send((Find-Control $filters 1051), 0x0185, 1, [IntPtr]15) # LB_SETSEL
+    [Ui]::Post($filters, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $filters
+    [void](Wait-For 'the tag include filter' {
+        [Ui]::VisibleTreeRows($tree, $visible) -eq 1 -and [Ui]::VisibleTreeRows($tree, $filtered) -eq 0
+    })
+
+    [Ui]::Post($stats, [Ui]::Command, 1050, [IntPtr]::Zero)
+    $filters = Find-Window '#32770' 'Statistics Filters'
+    [void][Ui]::Send((Find-Control $filters 1051), 0x0185, 0, [IntPtr]15)
+    [void][Ui]::Send((Find-Control $filters 1052), 0x0185, 1, [IntPtr]15)
+    [Ui]::Post($filters, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $filters
+    [void](Wait-For 'the tag exclude filter' {
+        [Ui]::VisibleTreeRows($tree, $visible) -eq 0 -and [Ui]::VisibleTreeRows($tree, $filtered) -eq 1
+    })
+
+    [Ui]::Post($stats, [Ui]::Command, 1050, [IntPtr]::Zero)
+    $filters = Find-Window '#32770' 'Statistics Filters'
+    [Ui]::Post($filters, [Ui]::Command, 1055, [IntPtr]::Zero)
+    [Ui]::Post($filters, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $filters
     [Ui]::Text((Find-Control $stats 1019), $search)
     [void](Wait-For 'the Unicode text filter to keep one fixture row' {
         [Ui]::VisibleTreeRows($tree, $visible) -eq 1 -and [Ui]::VisibleTreeRows($tree, $filtered) -eq 0

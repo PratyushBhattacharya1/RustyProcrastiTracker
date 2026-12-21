@@ -201,8 +201,11 @@ mod tests {
         let filter = Filter {
             first: date("2026-12-01"),
             last: date("2026-12-02"),
-            tag: Some(3),
-            text: String::new(),
+            tags: crate::stats::TagFilter {
+                include: [3].into(),
+                ..Default::default()
+            },
+            ..Filter::default()
         };
         let acc = accumulate(&tree, &filter);
         let view = view_tree(&tree, &filter, &acc);

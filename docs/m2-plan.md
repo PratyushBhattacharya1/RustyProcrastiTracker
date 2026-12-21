@@ -85,9 +85,9 @@ In order. Each line gives the issues it closes, then what it does.
    and keep local assignments and colors. SQLite upgrades version 1 in place. A `.PT`
    export keeps the first 15 slots and lists the omitted tags. Statistics store totals only
    for tags with time.
-5. **`m2/filters`: more filters.** #117 and #85. Show several tags at once, leave tags out,
-   filter by program, filter the graph and day view to one node (TODO), and an option to
-   leave hidden nodes out of the graph and totals.
+5. **`m2/filters`: more filters.** #117 and #85. Statistics Filters can include and exclude
+   multiple tags, select a program, and omit hidden branches from totals and graphs.
+   The tree menu can focus the Time View graph and period tree on a single branch.
 6. **`m2/range-edits`: edits limited to the date range.** #112 and #4. Manual Override and
    Delete can act on the date range shown instead of all time, so a double merge can be
    halved for the months it doubled.

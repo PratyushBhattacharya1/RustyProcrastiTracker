@@ -7,11 +7,13 @@ use pt_core::stats::graph::Period;
 use pt_core::stats::{self, Filter};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Controls::{
-    DTN_DATETIMECHANGE, ImageList_Destroy, IsDlgButtonChecked, LVN_ENDLABELEDITW, LVS_NOSORTHEADER,
-    LVS_REPORT, LVS_SHAREIMAGELISTS, LVS_SINGLESEL, NM_CUSTOMDRAW, NMHDR, NMLVDISPINFOW,
-    NMTREEVIEWW, NMTVCUSTOMDRAW, NMTVGETINFOTIPW, NMTVKEYDOWN, TCN_SELCHANGE, TVE_COLLAPSE,
-    TVN_GETINFOTIPW, TVN_ITEMEXPANDEDW, TVN_KEYDOWN, TVN_SELCHANGEDW, TVS_DISABLEDRAGDROP,
-    TVS_HASBUTTONS, TVS_HASLINES, TVS_LINESATROOT, TVS_SHOWSELALWAYS, WC_LISTVIEWW, WC_TREEVIEWW,
+    BST_CHECKED, BST_UNCHECKED, CheckDlgButton, DTN_DATETIMECHANGE, ImageList_Destroy,
+    IsDlgButtonChecked, LVIS_FOCUSED, LVN_ENDLABELEDITW, LVN_ITEMCHANGED, LVS_NOSORTHEADER,
+    LVS_REPORT, LVS_SHAREIMAGELISTS, LVS_SINGLESEL, NM_CUSTOMDRAW, NMHDR, NMLISTVIEW,
+    NMLVDISPINFOW, NMTREEVIEWW, NMTVCUSTOMDRAW, NMTVGETINFOTIPW, NMTVKEYDOWN, TCN_SELCHANGE,
+    TVE_COLLAPSE, TVN_GETINFOTIPW, TVN_ITEMEXPANDEDW, TVN_KEYDOWN, TVN_SELCHANGEDW,
+    TVS_DISABLEDRAGDROP, TVS_HASBUTTONS, TVS_HASLINES, TVS_LINESATROOT, TVS_SHOWSELALWAYS,
+    WC_LISTVIEWW, WC_TREEVIEWW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
@@ -39,7 +41,8 @@ use crate::util::{from_wide, instance, local_now};
 
 use super::{
     EXPANDED, MAIN, OPEN, PERIOD, SETTING_SELECTION, START, STATS, Stats, WM_DATA_CHANGED,
-    WM_REPAINT_TREES, dpi_scale, invalidate, menu, retry_if_busy, tags, time_view, tree, with,
+    WM_REPAINT_TREES, dpi_scale, filters, invalidate, menu, retry_if_busy, tags, time_view, tree,
+    with, with_ref,
 };
 
 pub(super) const IDD_STATS: u16 = 107;
@@ -62,6 +65,8 @@ const IDC_PERIOD: i32 = 1044;
 const IDC_NORMALIZED: i32 = 1045;
 const IDC_TAG_TIMES: i32 = 1046;
 const IDC_ADD_TAG: i32 = 1049;
+const IDC_FILTERS: i32 = 1050;
+const IDC_CLEAR_GRAPH_FOCUS: i32 = 1056;
 
 /// Notification codes of `WM_COMMAND`.
 const BN_CLICKED: u16 = 0;
@@ -314,6 +319,7 @@ fn init(dialog: HWND) {
         period_combo,
         normalized_check: dlg_item(dialog, IDC_NORMALIZED),
         period_label: dlg_item(dialog, IDC_PERIOD_LABEL),
+        clear_graph_focus: dlg_item(dialog, IDC_CLEAR_GRAPH_FOCUS),
         quick,
         start_picker,
         end_picker,
@@ -326,12 +332,12 @@ fn init(dialog: HWND) {
         filter: Filter {
             first: start,
             last: today,
-            tag: None,
-            text: String::new(),
+            ..Filter::default()
         },
         trees: Default::default(),
         selected: HashSet::new(),
         anchor: None,
+        graph_node: None,
         bars: Vec::new(),
         period: Period::Day,
         normalized: false,
@@ -392,14 +398,22 @@ fn command(dialog: HWND, id: u16, code: u16) -> bool {
                 }
             });
         }
+        _ if id_i32 == IDC_FILTERS && code == BN_CLICKED => filters::show(dialog),
+        _ if id_i32 == IDC_CLEAR_GRAPH_FOCUS && code == BN_CLICKED => {
+            with(|s| {
+                s.graph_node = None;
+                s.render();
+            });
+        }
         _ if id_i32 == IDC_TAG_FILTER && code == BN_CLICKED => {
             with(|s| {
-                let Some(tag) = list_focused(s.tags) else {
-                    return;
-                };
-                // SAFETY: a control of this dialog.
-                let checked = unsafe { IsDlgButtonChecked(s.dialog, IDC_TAG_FILTER) } == 1;
-                s.filter.tag = checked.then_some(tag);
+                // SAFETY: this is a check box belonging to our dialog.
+                let checked = unsafe { IsDlgButtonChecked(dialog, IDC_TAG_FILTER) } == 1;
+                s.filter.tags.include.clear();
+                if checked && let Some(tag) = list_focused(s.tags) {
+                    s.filter.tags.include.insert(tag);
+                }
+                s.update_filter_controls();
                 s.render();
             });
         }
@@ -504,6 +518,14 @@ unsafe fn notify(dialog: HWND, lparam: LPARAM) -> isize {
             }
             0
         }
+        LVN_ITEMCHANGED if id == IDC_TAGS => {
+            // SAFETY: LVN_ITEMCHANGED comes with an NMLISTVIEW.
+            let change = unsafe { &*(lparam.0 as *const NMLISTVIEW) };
+            if (change.uOldState ^ change.uNewState) & LVIS_FOCUSED.0 != 0 {
+                with_ref(Stats::update_filter_controls);
+            }
+            0
+        }
         LVN_ENDLABELEDITW if id == IDC_TAGS => {
             // SAFETY: LVN_ENDLABELEDIT comes with an NMLVDISPINFO, whose text is null when
             // the edit was cancelled.
@@ -556,7 +578,7 @@ fn rename_tag(dialog: HWND, index: usize, name: String) {
 }
 
 impl Stats {
-    fn show_tab(&mut self, time: bool) {
+    pub(super) fn show_tab(&mut self, time: bool) {
         self.time_tab = time;
         // Only one tree is on screen at a time; the period tree is kept up to date only
         // while it shows.
@@ -568,6 +590,7 @@ impl Stats {
             self.period_combo,
             self.normalized_check,
             self.period_label,
+            self.clear_graph_focus,
             self.period_tree,
             self.tag_times,
         ];
@@ -637,7 +660,17 @@ impl Stats {
             panel_width,
             label_height,
         );
-        let period_tree_top = label_top + label_height + margin;
+        let clear = window_rect(self.clear_graph_focus);
+        let clear_height = clear.bottom - clear.top;
+        let clear_top = label_top + label_height + margin;
+        move_window(
+            self.clear_graph_focus,
+            margin,
+            clear_top,
+            panel_width,
+            clear_height,
+        );
+        let period_tree_top = clear_top + clear_height + margin;
         // The tag list under the tree gets a third of the height the two of them share.
         let rest = (r.bottom - margin - period_tree_top - margin).max(0);
         let list_height = rest / 3;
@@ -673,6 +706,28 @@ impl Stats {
             r.bottom - page_top - margin,
         );
         invalidate(self.dialog);
+    }
+
+    pub(super) fn update_filter_controls(&self) {
+        let tags = &self.filter.tags;
+        let shortcut = tags.include.len() == 1
+            && list_focused(self.tags).is_some_and(|tag| tags.include.contains(&tag));
+        let active = !tags.include.is_empty()
+            || !tags.exclude.is_empty()
+            || self.filter.program.is_some()
+            || self.filter.exclude_hidden;
+        // SAFETY: both controls belong to this dialog, and the text lives through the call.
+        unsafe {
+            let _ = CheckDlgButton(
+                self.dialog,
+                IDC_TAG_FILTER,
+                if shortcut { BST_CHECKED } else { BST_UNCHECKED },
+            );
+            let _ = SetWindowTextW(
+                dlg_item(self.dialog, IDC_FILTERS),
+                &HSTRING::from(if active { "Filters*" } else { "Filters..." }),
+            );
+        }
     }
 
     fn quick_set(&mut self) {

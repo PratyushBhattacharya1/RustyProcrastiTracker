@@ -2,8 +2,11 @@
 
 use std::cell::Cell;
 
-use pt_core::stats;
 use pt_core::stats::graph::{self, Period};
+use pt_core::{
+    NodeId,
+    stats::{self, Filter},
+};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BLACK_BRUSH, BeginPaint, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, DC_BRUSH, EndPaint,
@@ -22,7 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::controls::{client_rect, list_clear, list_insert, list_set_text};
+use crate::app;
+use crate::controls::{client_rect, list_clear, list_insert, list_set_text, tab_select};
 use crate::theme::{self, Theme};
 use crate::util::instance;
 
@@ -134,6 +138,15 @@ impl Stats {
         }
     }
 
+    pub(super) fn focus_graph(&mut self, node: NodeId) {
+        self.graph_node = Some(node);
+        self.render();
+        tab_select(self.tab, 1);
+        self.show_tab(true);
+        // SAFETY: move focus from the hidden tree to a visible control of this dialog.
+        let _ = unsafe { SetFocus(Some(self.tab)) };
+    }
+
     /// Regrouping the same days into longer or shorter bars keeps whichever period the
     /// selected day ended up in.
     pub(super) fn set_period(&mut self, period: Period) {
@@ -141,10 +154,23 @@ impl Stats {
             return;
         }
         self.period = period;
-        let Some(acc) = &self.trees[MAIN].acc else {
+        if let Some(node) = self.graph_node {
+            let Some(bars) = app::with(|app| {
+                let filter = Filter {
+                    subtree: Some(node),
+                    ..self.filter.clone()
+                };
+                let acc = stats::accumulate(&app.db().tree, &filter);
+                graph::bars(acc.days(), period)
+            }) else {
+                return;
+            };
+            self.bars = bars;
+        } else if let Some(acc) = &self.trees[MAIN].acc {
+            self.bars = graph::bars(acc.days(), period);
+        } else {
             return;
-        };
-        self.bars = graph::bars(acc.days(), period);
+        }
         self.find_selected_bar();
         self.show_selected_period();
         self.render_period_tree();

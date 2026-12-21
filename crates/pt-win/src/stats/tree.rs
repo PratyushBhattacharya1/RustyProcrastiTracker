@@ -13,7 +13,8 @@ use windows::Win32::UI::Controls::{
     CDRF_NOTIFYPOSTPAINT, HTREEITEM, NMTVCUSTOMDRAW, TVIS_EXPANDED, TVIS_SELECTED,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, VK_CONTROL, VK_DOWN, VK_END, VK_HOME, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_UP,
+    EnableWindow, SetFocus, VK_CONTROL, VK_DOWN, VK_END, VK_HOME, VK_NEXT, VK_PRIOR, VK_SHIFT,
+    VK_UP,
 };
 use windows::Win32::UI::Shell::DefSubclassProc;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -143,17 +144,43 @@ impl Stats {
     /// Accumulates the date range and puts it in the tree and the graph (C++
     /// `rendertree`).
     pub(super) fn render(&mut self) {
-        let filter = self.filter.clone();
-        VIEW.set(Some(filter.clone()));
-        let Some((acc, rows, scale)) = app::with(|app| {
+        let mut filter = self.filter.clone();
+        let requested = self.graph_node;
+        let Some((acc, rows, scale, graph_node, bars)) = app::with(|app| {
             let tree = &app.db().tree;
+            filter.program = filter.program.filter(|&id| {
+                tree.get(id)
+                    .is_some_and(|node| node.parent() == Some(tree.root()))
+            });
             let acc = stats::accumulate(tree, &filter);
-            let (rows, scale) = rows_of(tree, &acc, app.settings());
-            (acc, rows, scale)
+            let (rows, scale) = rows_of(tree, &acc, app.settings(), None);
+            let graph_node = requested.filter(|&id| tree.get(id).is_some());
+            let bars = match graph_node {
+                Some(node) => {
+                    let scoped = stats::accumulate(
+                        tree,
+                        &Filter {
+                            subtree: Some(node),
+                            ..filter.clone()
+                        },
+                    );
+                    graph::bars(scoped.days(), self.period)
+                }
+                None => graph::bars(acc.days(), self.period),
+            };
+            (acc, rows, scale, graph_node, bars)
         }) else {
             return;
         };
-        self.bars = graph::bars(acc.days(), self.period);
+        VIEW.set(Some(filter.clone()));
+        if self.filter.program != filter.program {
+            self.filter.program = filter.program;
+            self.update_filter_controls();
+        }
+        self.graph_node = graph_node;
+        self.bars = bars;
+        // SAFETY: the button belongs to this dialog.
+        let _ = unsafe { EnableWindow(self.clear_graph_focus, graph_node.is_some()) };
         self.fill(MAIN, acc, &rows, scale);
         // The items are all new ones, so the selection has to be put back onto them.
         self.refresh_selection();
@@ -210,12 +237,13 @@ impl Stats {
         let filter = Filter {
             first: bar.first,
             last: bar.last,
+            subtree: self.graph_node,
             ..self.filter.clone()
         };
         let Some((acc, rows, scale)) = app::with(|app| {
             let tree = &app.db().tree;
             let acc = stats::accumulate(tree, &filter);
-            let (rows, scale) = rows_of(tree, &acc, app.settings());
+            let (rows, scale) = rows_of(tree, &acc, app.settings(), self.graph_node);
             (acc, rows, scale)
         }) else {
             return;
@@ -444,14 +472,20 @@ impl Stats {
 }
 
 /// The rows of a tree, parents before children, and its bar scale.
-fn rows_of(tree: &Tree, acc: &Accumulation, settings: &Settings) -> (Vec<FlatRow>, u64) {
+fn rows_of(
+    tree: &Tree,
+    acc: &Accumulation,
+    settings: &Settings,
+    subtree: Option<NodeId>,
+) -> (Vec<FlatRow>, u64) {
     EXPANDED.with_borrow(|expanded| {
         let view = View {
             min_filter_minutes: settings.min_filter_minutes,
             fold_level: settings.fold_level,
             expanded,
         };
-        let Some(top) = stats::top_row(tree, acc, &view) else {
+        let Some(top) = stats::top_row_from(tree, acc, &view, subtree.unwrap_or(tree.root()))
+        else {
             return (Vec::new(), 1);
         };
         let scale = stats::bar_scale(tree, acc, &top);
