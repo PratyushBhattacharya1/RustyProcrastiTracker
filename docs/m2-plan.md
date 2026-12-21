@@ -95,7 +95,7 @@ In order. Each line gives the issues it closes, then what it does.
    activities" and "strings filtered out of the title". A rules dialog: a regular
    expression with a replacement, applied to a sample before it is split into a path, so
    `.* - YouTube` becomes `YouTube`, and exclude rules by program or title. Rules are
-   stored in a new table (schema version 2, migrated from 1 and tested on a milestone 1
+   stored in a new table (schema version 3, migrated from 2 and tested on a prior
    file).
 8. **`m2/auto-tag`: tag by rule.** #48, #74, #96, and the TODO's persistent substring
    tagging. A rule (substring or regular expression) tags matching nodes now and as they

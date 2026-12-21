@@ -341,7 +341,9 @@ fn refuses_files_that_are_not_ours_or_too_new() {
     conn.pragma_update(None, "user_version", schema::SCHEMA_VERSION + 1)
         .unwrap();
     drop(conn);
-    assert!(matches!(Store::open(&newer), Err(Error::NewerSchema(2))));
+    assert!(
+        matches!(Store::open(&newer), Err(Error::NewerSchema(version)) if version == schema::SCHEMA_VERSION + 1)
+    );
 
     let store = Store::open(&dir.path("fresh.sqlite")).unwrap();
     let conn = store.connection();
