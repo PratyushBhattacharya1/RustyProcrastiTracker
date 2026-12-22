@@ -13,8 +13,7 @@ use windows::Win32::UI::Controls::{
     CDRF_NOTIFYPOSTPAINT, HTREEITEM, NMTVCUSTOMDRAW, TVIS_EXPANDED, TVIS_SELECTED,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, SetFocus, VK_CONTROL, VK_DOWN, VK_END, VK_HOME, VK_NEXT, VK_PRIOR, VK_SHIFT,
-    VK_UP,
+    SetFocus, VK_CONTROL, VK_DOWN, VK_END, VK_HOME, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::Shell::DefSubclassProc;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -155,18 +154,12 @@ impl Stats {
             let acc = stats::accumulate(tree, &filter);
             let (rows, scale) = rows_of(tree, &acc, app.settings(), None);
             let graph_node = requested.filter(|&id| tree.get(id).is_some());
-            let bars = match graph_node {
-                Some(node) => {
-                    let scoped = stats::accumulate(
-                        tree,
-                        &Filter {
-                            subtree: Some(node),
-                            ..filter.clone()
-                        },
-                    );
-                    graph::bars(scoped.days(), self.period)
-                }
-                None => graph::bars(acc.days(), self.period),
+            let graph_filter = self.graph_filter(&filter, graph_node);
+            let bars = if graph_filter == filter {
+                graph::bars(acc.days(), self.period)
+            } else {
+                let scoped = stats::accumulate(tree, &graph_filter);
+                graph::bars(scoped.days(), self.period)
             };
             (acc, rows, scale, graph_node, bars)
         }) else {
@@ -179,8 +172,8 @@ impl Stats {
         }
         self.graph_node = graph_node;
         self.bars = bars;
-        // SAFETY: the button belongs to this dialog.
-        let _ = unsafe { EnableWindow(self.clear_graph_focus, graph_node.is_some()) };
+        self.update_graph_slots();
+        self.update_graph_controls();
         self.fill(MAIN, acc, &rows, scale);
         // The items are all new ones, so the selection has to be put back onto them.
         self.refresh_selection();

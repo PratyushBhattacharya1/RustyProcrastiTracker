@@ -33,6 +33,8 @@ def seed(db):
         fixtures = (
             ("UI fixture СЕБЕ", date(2020, 1, 2)),
             ("UI fixture filtered", date(2020, 1, 2)),
+            ("UI graph Monday", date(2020, 1, 6)),
+            ("UI graph Friday", date(2020, 1, 10)),
             ("UI fixture this day", today),
             ("UI fixture prior day", today - timedelta(days=1)),
         )

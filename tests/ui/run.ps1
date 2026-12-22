@@ -95,6 +95,35 @@ function Save-Export([int]$Command, [string]$Title, [string]$Path) {
     [void][Ui]::Send($main, 0, 0, [IntPtr]::Zero) # Wait for the export handler to finish.
 }
 
+# These use the open Statistics window's $stats, $tree, $tabs, $graph and $restore.
+function Get-GraphPeriod {
+    [Ui]::Send((Find-Control $stats 1044), 0x0147, 0, [IntPtr]::Zero).ToInt32() # CB_GETCURSEL
+}
+
+# Checks the days in the Statistics tree, and goes back to Time View.
+function Test-GraphRange([string]$Expected, [int]$Monday, [int]$Friday) {
+    [Ui]::ClickTab($tabs, 'Statistics')
+    [void](Wait-For 'the Statistics tab to show' { [Ui]::IsWindowVisible($tree) })
+    [void](Wait-For $Expected {
+        [Ui]::VisibleTreeRows($tree, 'UI graph Monday') -eq $Monday -and
+        [Ui]::VisibleTreeRows($tree, 'UI graph Friday') -eq $Friday
+    })
+    [Ui]::ClickTab($tabs, 'Time View')
+    [void](Wait-For 'the graph to show' { [Ui]::IsWindowVisible($graph) })
+}
+
+# Presses the button itself, which takes the focus, and expects the given period back.
+function Restore-GraphRange([int]$Period) {
+    [void](Wait-For 'the Statistics window to get focus' {
+        [Ui]::Activate($stats)
+        [Ui]::GetForegroundWindow() -eq $stats
+    })
+    [Ui]::Post($restore, [Ui]::Click, 0, [IntPtr]::Zero)
+    [void](Wait-For 'Restore Range to turn itself off' { -not [Ui]::IsWindowEnabled($restore) })
+    [void](Wait-For 'the keyboard focus to stay in the window' { [Ui]::HasKeyboardFocus($stats) })
+    if ((Get-GraphPeriod) -ne $Period) { throw 'Restore Range did not bring back the period' }
+}
+
 $token = [guid]::NewGuid().ToString('N')
 $scratch = Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) "pt-ui-$token"
 $class = "PT_UI_$token"
@@ -237,6 +266,59 @@ try {
     })
     Select-Combo $stats 1039 10 # All Time
     [void](Wait-For 'All Time to restore historical rows' { [Ui]::VisibleTreeRows($tree, $visible) -eq 1 })
+    Write-Host 'Time View sets the date range, zooms to a day, and restores the overview'
+    [Ui]::Text((Find-Control $stats 1019), 'UI graph')
+    [void](Wait-For 'both graph fixture rows' {
+        [Ui]::VisibleTreeRows($tree, 'UI graph Monday') -eq 1 -and
+        [Ui]::VisibleTreeRows($tree, 'UI graph Friday') -eq 1
+    })
+    $graph = Find-Control $stats 1079
+    $restore = Find-Control $stats 1078
+    [Ui]::ClickTab($tabs, 'Time View')
+    [void](Wait-For 'the graph to show' { [Ui]::IsWindowVisible($graph) })
+    if ([Ui]::IsWindowEnabled($restore)) { throw 'Restore Range was on before any click on a bar' }
+    Select-Combo $stats 1077 2 # Show all day gaps
+    $firstBar = [IntPtr]((10 -shl 16) -bor 10)
+    $lastBar = [IntPtr]((10 -shl 16) -bor ([Ui]::ClientWidth($graph) - 10))
+    [Ui]::Post($graph, 0x0201, 1, $firstBar) # WM_LBUTTONDOWN
+    Test-GraphRange 'a click on the first bar to select Monday' 1 0
+    if (-not [Ui]::IsWindowEnabled($restore)) { throw 'Restore Range was off after a click on a bar' }
+    # Friday is only there to click on if the graph still shows the whole range.
+    [Ui]::Post($graph, 0x0201, 1, $lastBar)
+    Test-GraphRange 'a click on the last bar to select Friday' 0 1
+    Select-Combo $stats 1044 1 # Per Week
+    Test-GraphRange 'the range to follow the selection to its week' 1 1
+    Select-Combo $stats 1044 0 # Per Day
+    Test-GraphRange 'the range to follow the selection back to Friday' 0 1
+    Restore-GraphRange 0
+    Test-GraphRange 'Restore Range to recover both days' 1 1
+
+    Select-Combo $stats 1044 1 # Per Week
+    [Ui]::Post($graph, 0x0201, 1, $firstBar)
+    [Ui]::Post($graph, 0x0203, 1, $firstBar) # WM_LBUTTONDBLCLK
+    [void](Wait-For 'the period to switch from Week to Day' { (Get-GraphPeriod) -eq 0 })
+    Test-GraphRange 'double-click to narrow the week to Monday' 1 0
+    Select-Combo $stats 1044 1
+    [Ui]::Post($graph, 0x0201, 1, $firstBar)
+    Test-GraphRange 'a click after zooming to stay on Monday' 1 0
+    Select-Combo $stats 1044 2 # Per Month
+    Restore-GraphRange 1
+    Test-GraphRange 'Restore Range to recover the week' 1 1
+
+    Write-Host 'Statistics reopens with the start from before the click on a bar'
+    Select-Combo $stats 1044 0
+    [Ui]::Post($graph, 0x0201, 1, $lastBar)
+    Test-GraphRange 'a click on Friday before closing' 0 1
+    [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $stats
+    [Ui]::Post($main, [Ui]::Command, 0x5354, [IntPtr]::Zero) # ST
+    $stats = Find-Window '#32770' 'Statistics View'
+    $tree = Find-Control $stats 1000
+    [void](Wait-For 'the days before Friday to return' {
+        [Ui]::VisibleTreeRows($tree, 'UI graph Monday') -eq 1 -and
+        [Ui]::VisibleTreeRows($tree, 'UI graph Friday') -eq 1
+    })
+    [void](Wait-For 'the tag fixture to return' { [Ui]::VisibleTreeRows($tree, $visible) -eq 1 })
     Write-Host 'Add a custom tag beyond the legacy slots and apply it to a node'
     [Ui]::Post($stats, [Ui]::Command, 1049, [IntPtr]::Zero)
     $inputDialog = Find-Window '#32770' 'Add Tag'
