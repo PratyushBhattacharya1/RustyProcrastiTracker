@@ -222,36 +222,23 @@ extern "system" fn list_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         return 1;
     }
     if id == ADD || id == EDIT {
-        let initial = if id == EDIT {
+        let (initial, row) = if id == EDIT {
             // SAFETY: clone before opening the child dialog so it can pump messages.
             let rules = unsafe { &(*editor).rules };
             let Some(rule) = index.and_then(|i| rules.get(i)).cloned() else {
                 return 1;
             };
-            rule
+            (rule, index)
         } else {
-            Rule::Rewrite {
+            let rule = Rule::Rewrite {
                 pattern: String::new(),
                 replacement: String::new(),
-            }
+            };
+            (rule, None)
         };
         // SAFETY: take a copy before the child dialog pumps messages.
         let tags = unsafe { (*editor).tags.clone() };
-        if let Some(rule) = edit_rule(dialog, initial, tags) {
-            if matches!(rule, Rule::Tag { .. }) {
-                // SAFETY: this is the checkbox in the outer dialog.
-                let _ = unsafe { CheckDlgButton(dialog, TAG_EXISTING, BST_CHECKED) };
-            }
-            // SAFETY: the child dialog is closed and the editor is still live.
-            let (rules, tags) = unsafe { (&mut (*editor).rules, &(*editor).tags) };
-            if let Some(i) = index.filter(|&i| id == EDIT && i < rules.len()) {
-                rules[i] = rule;
-                refresh(dialog, rules, tags, Some(i));
-            } else if id == ADD {
-                rules.push(rule);
-                refresh(dialog, rules, tags, Some(rules.len() - 1));
-            }
-        }
+        edit_rule(dialog, initial, tags, row);
         return 1;
     }
     let Some(i) = index else { return 0 };
@@ -283,29 +270,63 @@ extern "system" fn list_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     1
 }
 
+/// Puts an edited rule in the list of a Tracking Rules dialog, in `row` or at the end. The
+/// rule's dialog does this itself for the same reason as [`apply`]: the call that runs it
+/// can return after the list was changed or saved.
+fn put_rule(dialog: HWND, row: Option<usize>, rule: Rule) {
+    // SAFETY: the pointer list_proc stored, or null if the dialog is gone.
+    let editor = unsafe { GetWindowLongPtrW(dialog, GWLP_USERDATA) as *mut Editor };
+    if editor.is_null() {
+        return;
+    }
+    if matches!(rule, Rule::Tag { .. }) {
+        // SAFETY: a check box of that dialog.
+        let _ = unsafe { CheckDlgButton(dialog, TAG_EXISTING, BST_CHECKED) };
+    }
+    // SAFETY: the Editor outlives its dialog, and list_proc borrows nothing of it while
+    // the rule's dialog runs.
+    let (rules, tags) = unsafe { (&mut (*editor).rules, &(*editor).tags) };
+    let row = match row {
+        Some(row) if row < rules.len() => {
+            rules[row] = rule;
+            row
+        }
+        Some(_) => return,
+        None => {
+            rules.push(rule);
+            rules.len() - 1
+        }
+    };
+    refresh(dialog, rules, tags, Some(row));
+}
+
 struct RuleEditor {
     initial: Rule,
     tags: Vec<String>,
-    accepted: Option<Rule>,
+    /// The Tracking Rules dialog that gets the rule.
+    list: HWND,
+    /// The row of the rule to replace, or `None` for a new one.
+    row: Option<usize>,
 }
 
-fn edit_rule(owner: HWND, initial: Rule, tags: Vec<String>) -> Option<Rule> {
+/// Edits a rule for the Tracking Rules dialog `list`, which gets it with [`put_rule`].
+fn edit_rule(list: HWND, initial: Rule, tags: Vec<String>, row: Option<usize>) {
     let mut editor = RuleEditor {
         initial,
         tags,
-        accepted: None,
+        list,
+        row,
     };
     // SAFETY: the resource and callback are ours, and editor outlives the modal dialog.
     unsafe {
         DialogBoxParamW(
             Some(instance()),
             resource(IDD_TRACKING_RULE),
-            Some(owner),
+            Some(list),
             Some(rule_proc),
             LPARAM((&mut editor as *mut RuleEditor) as isize),
         );
     }
-    editor.accepted
 }
 
 fn text(dialog: HWND, id: i32) -> String {
@@ -454,10 +475,10 @@ extern "system" fn rule_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     } else {
         // SAFETY: the editor pointer was stored at initialization, and is live until
         // this modal call returns.
-        unsafe {
-            (*editor).accepted = Some(rule);
-            let _ = EndDialog(dialog, 1);
-        }
+        let (list, row) = unsafe { ((*editor).list, (*editor).row) };
+        put_rule(list, row, rule);
+        // SAFETY: closes this modal dialog.
+        let _ = unsafe { EndDialog(dialog, 1) };
     }
     1
 }

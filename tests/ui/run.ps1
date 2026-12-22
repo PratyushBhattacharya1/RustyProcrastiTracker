@@ -318,11 +318,16 @@ try {
     Select-Combo $rule 1066 4
     Select-Combo $rule 1073 1
     [Ui]::Text((Find-Control $rule 1067), '^PT UI (sample|grouped) ')
-    [Ui]::Post($rule, [Ui]::Command, 1, [IntPtr]::Zero)
-    Close-Wait $rule
-    # A dialog closed under another one only hides, but its rules have to work already.
+    # A dialog closed under another one only hides, but its rule has to be in the list
+    # already, and the list has to work already.
     [Ui]::Post($main, [Ui]::Command, 0x4142, [IntPtr]::Zero) # AB
     $about = Find-Window '#32770' 'About'
+    [Ui]::Post($rule, [Ui]::Command, 1, [IntPtr]::Zero)
+    $ruleList = Find-Control $editor 1060
+    [void](Wait-For 'the third rule to join the list' {
+        [Ui]::Send($ruleList, 0x018B, 0, [IntPtr]::Zero).ToInt32() -eq 3 # LB_GETCOUNT
+    })
+    [void](Wait-For 'Edit Tracking Rule to hide' { -not [Ui]::IsWindowVisible($rule) })
     [Ui]::Post($editor, [Ui]::Command, 1, [IntPtr]::Zero)
     [void](Wait-For 'Tracking Rules to hide' { -not [Ui]::IsWindowVisible($editor) })
     $sample = [Windows.Forms.Form]::new()
@@ -344,6 +349,7 @@ try {
     Run-Tool $python @($dbScript, 'rules', $db, $processName, $token)
     [Ui]::Post($about, [Ui]::Command, 2, [IntPtr]::Zero)
     Close-Wait $about
+    Close-Wait $rule
     Close-Wait $editor
     $sample.Dispose()
     $sample = $null
