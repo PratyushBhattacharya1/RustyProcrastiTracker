@@ -119,7 +119,8 @@ In order. Each line gives the issues it closes, then what it does.
    SQLite schema 5 keeps earlier tracking rules and tag targets.
 10. **`m2/tray`: pausing and tray clicks.** #3 and #59, and the TODO's left click. Pause
     tracking from the tray menu (15 minutes, an hour, until resumed) with the icon showing
-    it. A left click opens the statistics; a right click opens the menu.
+    it. A left click opens Statistics and a right click opens the menu. Pause
+   prevents new samples and away prompts, and timed pauses resume automatically.
 11. **`m2/exports`: CSV, JSON and the schema.** #19, #54, #77, and the TODO's CSV export
     and per-tag per-day CSV for billing. Exports of the view as CSV (one row per path),
     tags per day as CSV, and the tree as JSON, from the tray menu and from `pt-db` so they

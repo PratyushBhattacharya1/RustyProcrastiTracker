@@ -58,6 +58,7 @@ pub struct Sampler {
     requests: Sender<(Settings, Option<Arc<Rules>>)>,
     observations: Receiver<Observation>,
     waiting: bool,
+    discard: bool,
 }
 
 impl Sampler {
@@ -102,6 +103,7 @@ impl Sampler {
             requests,
             observations,
             waiting: false,
+            discard: false,
         })
     }
 
@@ -117,12 +119,17 @@ impl Sampler {
         }
     }
 
+    /// Ignore a result that crossed the start or end of a pause.
+    pub fn discard_current(&mut self) {
+        self.discard = self.waiting;
+    }
+
     /// The observation that came back, if there is one.
     pub fn take(&mut self) -> Option<Observation> {
         match self.observations.try_recv() {
             Ok(seen) => {
                 self.waiting = false;
-                Some(seen)
+                (!std::mem::take(&mut self.discard)).then_some(seen)
             }
             Err(TryRecvError::Empty | TryRecvError::Disconnected) => None,
         }

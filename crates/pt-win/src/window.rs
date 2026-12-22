@@ -14,15 +14,15 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW,
     DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON,
-    IDC_ARROW, IsDialogMessageW, KillTimer, LoadCursorW, MF_STRING, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_COMMAND,
-    WM_DESTROY, WM_LBUTTONDBLCLK, WM_NULL, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER, WM_USER,
-    WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    IDC_ARROW, IsDialogMessageW, KillTimer, LoadCursorW, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
+    SetTimer, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
+    WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER,
+    WM_USER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::app::{self, App};
+use crate::app::{self, App, Pause};
 use crate::util::{instance, resource};
 use crate::{dialogs, exports, stats};
 
@@ -44,15 +44,21 @@ pub const CMD_ABOUT: u16 = u16::from_be_bytes(*b"AB");
 pub const CMD_EXPORT_HTML: u16 = u16::from_be_bytes(*b"EH");
 pub const CMD_EXPORT_VIEW: u16 = u16::from_be_bytes(*b"EF");
 pub const CMD_MERGE: u16 = u16::from_be_bytes(*b"MD");
+const CMD_PAUSE_SHORT: u16 = u16::from_be_bytes(*b"P1");
+const CMD_PAUSE_HOUR: u16 = u16::from_be_bytes(*b"P2");
+const CMD_PAUSE_MANUAL: u16 = u16::from_be_bytes(*b"PM");
+const CMD_RESUME: u16 = u16::from_be_bytes(*b"RP");
 pub const CMD_EXIT: u16 = u16::from_be_bytes(*b"EX");
 
 /// Takes a sample.
 pub const TIMER_SAMPLE: usize = 1;
 /// Retries adding the tray icon, when Explorer wasn't ready for it.
 const TIMER_TRAY: usize = 2;
+pub const TIMER_PAUSE: usize = 3;
 
 /// The app's icon, in `res/procrastitracker.rc`.
 pub const IDI_APP: u16 = 107;
+const IDI_PAUSED: u16 = 112;
 
 /// The message Explorer broadcasts when it (re)starts, after which tray icons must be
 /// added again.
@@ -107,6 +113,7 @@ thread_local! {
     /// The app's icons, small and large, once loaded. An icon from `LoadIconMetric`
     /// belongs to whoever loaded it, so loading one per use would leak each of them.
     static ICONS: Cell<[Option<HICON>; 2]> = const { Cell::new([None; 2]) };
+    static PAUSED_ICON: Cell<Option<HICON>> = const { Cell::new(None) };
 }
 
 /// The app's icon, at the size the system uses for large or small icons. Loaded once
@@ -129,21 +136,39 @@ pub fn icon(large: bool) -> HICON {
     })
 }
 
-fn tray_data(window: HWND) -> NOTIFYICONDATAW {
+fn tray_icon(paused: bool) -> HICON {
+    if !paused {
+        return icon(false);
+    }
+    if let Some(icon) = PAUSED_ICON.get() {
+        return icon;
+    }
+    // SAFETY: loads a resource of this executable, kept for the process lifetime.
+    if let Ok(paused) = unsafe { LoadIconMetric(Some(instance()), resource(IDI_PAUSED), LIM_SMALL) }
+    {
+        PAUSED_ICON.set(Some(paused));
+        paused
+    } else {
+        icon(false)
+    }
+}
+
+fn tray_data(window: HWND, paused: bool) -> NOTIFYICONDATAW {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: window,
         uID: 1,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: WM_TRAY,
-        hIcon: icon(false),
+        hIcon: tray_icon(paused),
         ..Default::default()
     };
-    for (to, from) in data
-        .szTip
-        .iter_mut()
-        .zip("procrastitracker (active)".encode_utf16())
-    {
+    let tip = if paused {
+        "ProcrastiTracker (paused)"
+    } else {
+        "ProcrastiTracker (active)"
+    };
+    for (to, from) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
         *to = from;
     }
     data
@@ -152,14 +177,22 @@ fn tray_data(window: HWND) -> NOTIFYICONDATAW {
 /// Adds the tray icon. If Explorer isn't ready (it can start after the app at logon),
 /// keeps trying every few seconds; the app tracks without the icon meanwhile.
 pub fn show_tray_icon(window: HWND) {
-    if !add_tray_icon(window) {
+    let paused = app::with(|app| app.is_paused()) == Some(true);
+    show_tray_state(window, paused);
+}
+
+pub fn show_tray_state(window: HWND, paused: bool) {
+    let data = tray_data(window, paused);
+    // SAFETY: data describes our tray icon and lives through the call.
+    if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() && !add_tray_icon(window, paused)
+    {
         // SAFETY: a timer on our own window.
         unsafe { SetTimer(Some(window), TIMER_TRAY, 5000, None) };
     }
 }
 
-fn add_tray_icon(window: HWND) -> bool {
-    let data = tray_data(window);
+fn add_tray_icon(window: HWND, paused: bool) -> bool {
+    let data = tray_data(window, paused);
     // SAFETY: data is a valid NOTIFYICONDATAW. Adding fails if Explorer kept the icon
     // (it can say it restarted when it didn't), so then update it instead.
     unsafe {
@@ -169,7 +202,7 @@ fn add_tray_icon(window: HWND) -> bool {
 }
 
 pub fn remove_tray_icon(window: HWND) {
-    let data = tray_data(window);
+    let data = tray_data(window, false);
     // SAFETY: data is a valid NOTIFYICONDATAW.
     let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
 }
@@ -207,8 +240,13 @@ extern "system" fn window_proc(
             app::with(App::tick);
             return LRESULT(0);
         }
+        WM_TIMER if wparam.0 == TIMER_PAUSE => {
+            app::with(App::resume_if_due);
+            return LRESULT(0);
+        }
         WM_TIMER if wparam.0 == TIMER_TRAY => {
-            if add_tray_icon(window) {
+            let paused = app::with(|app| app.is_paused()) == Some(true);
+            if add_tray_icon(window, paused) {
                 // SAFETY: our own timer.
                 let _ = unsafe { KillTimer(Some(window), TIMER_TRAY) };
             }
@@ -219,13 +257,17 @@ extern "system" fn window_proc(
             return LRESULT(0);
         }
         WM_AWAY => {
-            app::away(window, u32::try_from(lparam.0).unwrap_or(0));
+            if crate::activity::ACTIVITY.current_away(wparam.0) {
+                app::away(window, u32::try_from(lparam.0).unwrap_or(0));
+            }
             return LRESULT(0);
         }
         WM_TRAY => {
             let event = lparam.0 as u32 & 0xFFFF;
-            if event == WM_LBUTTONDBLCLK || event == WM_RBUTTONUP {
-                show_menu(window);
+            match event {
+                WM_LBUTTONUP => stats::show(window),
+                WM_RBUTTONUP => show_menu(window),
+                _ => {}
             }
             return LRESULT(0);
         }
@@ -265,6 +307,18 @@ fn command(window: HWND, id: u16) -> bool {
         CMD_EXPORT_HTML => exports::export_html(window),
         CMD_EXPORT_VIEW => exports::export_view(window),
         CMD_MERGE => exports::merge(window),
+        CMD_PAUSE_SHORT => {
+            app::with(|app| app.pause_tracking(Pause::minutes(15)));
+        }
+        CMD_PAUSE_HOUR => {
+            app::with(|app| app.pause_tracking(Pause::minutes(60)));
+        }
+        CMD_PAUSE_MANUAL => {
+            app::with(|app| app.pause_tracking(Pause::Manual));
+        }
+        CMD_RESUME => {
+            app::with(App::resume_tracking);
+        }
         CMD_EXIT => {
             // SAFETY: our own window; the message loop ends when it is gone.
             let _ = unsafe { DestroyWindow(window) };
@@ -275,6 +329,7 @@ fn command(window: HWND, id: u16) -> bool {
 }
 
 fn show_menu(window: HWND) {
+    let paused = app::with(|app| app.is_paused()) == Some(true);
     // SAFETY: the menu is created, shown and destroyed here; the strings are literals.
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
@@ -288,10 +343,30 @@ fn show_menu(window: HWND) {
             (CMD_EXPORT_VIEW, w!("Export database (view) ..")),
             (CMD_MERGE, w!("Merge in database..")),
             (CMD_ABOUT, w!("About..")),
-            (CMD_EXIT, w!("Exit")),
         ] {
             let _ = AppendMenuW(menu, MF_STRING, usize::from(id), text);
         }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        if paused {
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                usize::from(CMD_RESUME),
+                w!("Resume Tracking"),
+            );
+        } else if let Ok(pause) = CreatePopupMenu() {
+            for (id, text) in [
+                (CMD_PAUSE_SHORT, w!("15 minutes")),
+                (CMD_PAUSE_HOUR, w!("1 hour")),
+                (CMD_PAUSE_MANUAL, w!("Until resumed")),
+            ] {
+                let _ = AppendMenuW(pause, MF_STRING, usize::from(id), text);
+            }
+            if AppendMenuW(menu, MF_POPUP, pause.0 as usize, w!("Pause Tracking")).is_err() {
+                let _ = DestroyMenu(pause);
+            }
+        }
+        let _ = AppendMenuW(menu, MF_STRING, usize::from(CMD_EXIT), w!("Exit"));
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
         // Without this the menu doesn't close when clicking elsewhere.

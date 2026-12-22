@@ -31,7 +31,7 @@ use crate::activity::{self, ACTIVITY, HookThread};
 use crate::dialogs;
 use crate::sampler::{Observation, Sampler};
 use crate::util::{Config, local_now, message, tick_ms};
-use crate::window::{self, CMD_STATS, TIMER_SAMPLE, WM_WARN};
+use crate::window::{self, CMD_STATS, TIMER_PAUSE, TIMER_SAMPLE, WM_WARN};
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -55,6 +55,7 @@ pub struct App {
     /// The sample timer's interval, which each sample counts for.
     sample_seconds: u32,
     sampler: Sampler,
+    pause: Option<Pause>,
     tracking_rules: Option<Arc<Rules>>,
     idle_tail: IdleTail<PendingSample>,
     hooks: HookThread,
@@ -66,6 +67,23 @@ pub struct App {
     save_failing: bool,
     /// When the hooks were last put back in because they missed input.
     hooks_reinstalled_ms: u64,
+}
+
+/// A pause is either ended by the user or has a monotonic deadline.
+#[derive(Clone, Copy)]
+pub enum Pause {
+    Manual,
+    Until(u64),
+}
+
+impl Pause {
+    pub fn minutes(minutes: u32) -> Self {
+        Self::Until(tick_ms().saturating_add(u64::from(minutes) * 60_000))
+    }
+
+    fn passed(self, now: u64) -> bool {
+        matches!(self, Self::Until(deadline) if now >= deadline)
+    }
 }
 
 struct PendingSample {
@@ -128,7 +146,11 @@ impl App {
     /// The sample timer fired: save if it is time, and ask for a sample.
     pub fn tick(&mut self) {
         let now = tick_ms();
-        self.check_hooks(now);
+        let was_paused = self.is_paused();
+        self.resume_if_due();
+        if !self.is_paused() {
+            self.check_hooks(now);
+        }
         let unsaved = self.store.has_unsaved(&self.db);
         if self.schedule.is_due(now, unsaved, &self.db.settings) {
             self.save();
@@ -137,8 +159,51 @@ impl App {
         // Normally taken when the sampler's message arrives; this catches one whose
         // message got lost, which would otherwise stop sampling for good.
         self.take_observations();
-        self.sampler
-            .request(&self.db.settings, self.tracking_rules.as_ref());
+        if !was_paused && !self.is_paused() {
+            self.sampler
+                .request(&self.db.settings, self.tracking_rules.as_ref());
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.pause.is_some()
+    }
+
+    pub fn pause_tracking(&mut self, pause: Pause) {
+        self.take_observations();
+        self.pause = Some(pause);
+        self.reset_after_pause_change();
+    }
+
+    pub fn resume_if_due(&mut self) {
+        if self.pause.is_some_and(|pause| pause.passed(tick_ms())) {
+            self.resume_tracking();
+        }
+    }
+
+    pub fn resume_tracking(&mut self) {
+        if self.pause.take().is_some() {
+            self.reset_after_pause_change();
+            self.start_sample_timer();
+        }
+    }
+
+    fn reset_after_pause_change(&mut self) {
+        self.sampler.discard_current();
+        self.idle_tail = IdleTail::default();
+        let paused = self.is_paused();
+        ACTIVITY.set_tracking_paused(paused, self.db.settings.discard_idle_tail);
+        // SAFETY: these timers belong to the main window.
+        unsafe {
+            let _ = KillTimer(Some(self.window), TIMER_PAUSE);
+            if let Some(Pause::Until(deadline)) = self.pause {
+                let delay = deadline
+                    .saturating_sub(tick_ms())
+                    .clamp(1, u64::from(u32::MAX)) as u32;
+                SetTimer(Some(self.window), TIMER_PAUSE, delay, None);
+            }
+        }
+        window::show_tray_state(self.window, paused);
     }
 
     /// Windows removes a low-level hook whose callback is too slow, for example on a
@@ -387,13 +452,18 @@ impl App {
 /// Input resumed after `seconds` without any: record it as away time, ask what it was,
 /// or ignore it, as the settings say.
 pub fn away(window: HWND, seconds: u32) {
-    let ask = with(|app| match track::away_action(&app.db.settings, seconds) {
-        AwayAction::RecordOther => {
-            app.record_away(AWAY_OTHER, seconds);
-            false
+    let ask = with(|app| {
+        if app.is_paused() {
+            return false;
         }
-        AwayAction::Ask => true,
-        AwayAction::Ignore => false,
+        match track::away_action(&app.db.settings, seconds) {
+            AwayAction::RecordOther => {
+                app.record_away(AWAY_OTHER, seconds);
+                false
+            }
+            AwayAction::Ask => true,
+            AwayAction::Ignore => false,
+        }
     });
     if ask == Some(true) {
         dialogs::ask_away(window, seconds);
@@ -487,6 +557,7 @@ pub fn run() -> ExitCode {
         schedule: SaveSchedule::new(tick_ms()),
         sample_seconds: 0,
         sampler,
+        pause: None,
         tracking_rules,
         idle_tail: IdleTail::default(),
         hooks,
@@ -587,5 +658,17 @@ impl Drop for OnlyCopy {
     fn drop(&mut self) {
         // SAFETY: the handle came from CreateMutexW and is closed once.
         let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::Pause;
+
+    #[test]
+    fn timed_pauses_end_at_the_deadline_and_manual_pauses_remain() {
+        assert!(!Pause::Until(100).passed(99));
+        assert!(Pause::Until(100).passed(100));
+        assert!(!Pause::Manual.passed(u64::MAX));
     }
 }

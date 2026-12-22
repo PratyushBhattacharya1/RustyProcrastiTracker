@@ -9,7 +9,7 @@
 //! This is `src/IdleTracker.cpp` and `CheckAway` in `src/away.h` of the C++ app.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -34,6 +34,8 @@ pub static ACTIVITY: Activity = Activity::new();
 
 pub struct Activity {
     clock: Mutex<Option<IdleClock>>,
+    tracking_paused: AtomicBool,
+    tracking_generation: AtomicUsize,
     key_events: AtomicU32,
     left_clicks: AtomicU32,
     right_clicks: AtomicU32,
@@ -48,6 +50,8 @@ impl Activity {
     const fn new() -> Activity {
         Activity {
             clock: Mutex::new(None),
+            tracking_paused: AtomicBool::new(false),
+            tracking_generation: AtomicUsize::new(1),
             key_events: AtomicU32::new(0),
             left_clicks: AtomicU32::new(0),
             right_clicks: AtomicU32::new(0),
@@ -65,6 +69,17 @@ impl Activity {
         self.notify.store(notify.0 as usize, Relaxed);
     }
 
+    /// Discards idle history and input counts at either edge of a tracking pause.
+    pub fn set_tracking_paused(&self, paused: bool, retain_expired: bool) {
+        self.tracking_paused.store(true, Relaxed);
+        self.with_clock(|clock| {
+            self.tracking_generation.fetch_add(1, Relaxed);
+            clock.start(tick_ms(), retain_expired && !paused);
+        });
+        self.take_input();
+        self.tracking_paused.store(paused, Relaxed);
+    }
+
     pub fn set_idle_seconds(&self, idle_seconds: u32) {
         self.idle_seconds.store(idle_seconds, Relaxed);
     }
@@ -74,7 +89,16 @@ impl Activity {
     /// it counts as away time. An event older than the last one changes nothing.
     pub fn input(&self, now_ms: u64) {
         let limit = self.idle_seconds.load(Relaxed);
-        if let Some(pause) = self.with_clock(|clock| clock.input(now_ms, limit)) {
+        let pause = self.with_clock(|clock| {
+            if self.tracking_paused.load(Relaxed) {
+                None
+            } else {
+                clock
+                    .input(now_ms, limit)
+                    .map(|seconds| (seconds, self.tracking_generation.load(Relaxed)))
+            }
+        });
+        if let Some((pause, generation)) = pause {
             let window = self.notify.load(Relaxed);
             if window != 0 {
                 // SAFETY: posting only queues a message; if the window is gone, it fails.
@@ -82,12 +106,17 @@ impl Activity {
                     PostMessageW(
                         Some(HWND(window as *mut _)),
                         WM_AWAY,
-                        WPARAM(0),
+                        WPARAM(generation),
                         LPARAM(pause as isize),
                     )
                 };
             }
         }
+    }
+
+    /// Rejects an away notification queued before the most recent pause or resume.
+    pub fn current_away(&self, generation: usize) -> bool {
+        generation == 0 || generation == self.tracking_generation.load(Relaxed)
     }
 
     /// The hook and sampler take this lock only to update timestamps and move
@@ -99,7 +128,11 @@ impl Activity {
 
     pub fn continuous(&self, now_ms: u64, sample_seconds: u32, active: bool) {
         let limit = self.idle_seconds.load(Relaxed);
-        self.with_clock(|clock| clock.continuous(now_ms, sample_seconds, limit, active));
+        self.with_clock(|clock| {
+            if !self.tracking_paused.load(Relaxed) && now_ms >= clock.last_input_ms() {
+                clock.continuous(now_ms, sample_seconds, limit, active);
+            }
+        });
     }
 
     pub fn activity_snapshot(&self) -> (u64, u64, Vec<u64>) {

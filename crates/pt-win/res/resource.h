@@ -9,6 +9,7 @@
 #define IDM_ABOUT                       104
 #define IDD_PROPPAGE_MEDIUM             106
 #define IDI_PROCRASTITRACKER            107
+#define IDI_TRACKING_PAUSED             112
 #define IDD_PROPPAGE_LARGE              107
 #define IDD_INPUTBOX                    108
 #define IDD_FILTERS                     109

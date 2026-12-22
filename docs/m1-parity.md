@@ -190,3 +190,6 @@ Substring matching ignores case. The first matching rule assigns the tag.
 A Tracking Rule can keep a foreground program active. Advanced Settings can
 count camera or microphone use as activity and discard time before an idle timeout.
 With idle-time removal on, recent time during a pause appears after activity resumes.
+
+A left click on the tray icon opens Statistics. The right-click menu can pause
+tracking for 15 minutes, an hour, or until resumed. The paused icon has two bars.
