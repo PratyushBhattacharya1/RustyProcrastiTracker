@@ -28,7 +28,7 @@ use crate::controls::{
 use crate::theme::{self, Theme};
 
 use super::{
-    EXPANDED, MAIN, PERIOD, SETTING_SELECTION, Stats, TreeItems, VIEW, WM_REPAINT_TREES,
+    EXPANDED, MAIN, PERIOD, Page, SETTING_SELECTION, Stats, TreeItems, VIEW, WM_REPAINT_TREES,
     invalidate, key_down, retry_if_busy, with, with_ref,
 };
 
@@ -145,7 +145,16 @@ impl Stats {
     pub(super) fn render(&mut self) {
         let mut filter = self.filter.clone();
         let requested = self.graph_node;
+        // The graph can show more days than the tree.
+        let graph = self.graph_range();
+        let dates = (filter.first.min(graph.0), filter.last.max(graph.1));
         let Some((acc, rows, scale, graph_node, bars)) = app::with(|app| {
+            if let Err(e) = super::update_hours(app, &mut filter, dates) {
+                filter.hours = None;
+                app.warn(format!(
+                    "The time-of-day filter is off: reading when time was spent failed: {e}"
+                ));
+            }
             let tree = &app.db().tree;
             filter.program = filter.program.filter(|&id| {
                 tree.get(id)
@@ -166,7 +175,9 @@ impl Stats {
             return;
         };
         VIEW.set(Some(filter.clone()));
-        if self.filter.program != filter.program {
+        let turned_off = self.filter.hours.is_some() && filter.hours.is_none();
+        self.filter.hours = filter.hours;
+        if self.filter.program != filter.program || turned_off {
             self.filter.program = filter.program;
             self.update_filter_controls();
         }
@@ -181,8 +192,10 @@ impl Stats {
         // range or lost all its time gets dropped.
         self.find_selected_bar();
         self.show_selected_period();
-        if self.time_tab {
-            self.render_period_tree();
+        match self.page {
+            Page::Statistics => {}
+            Page::TimeView => self.render_period_tree(),
+            Page::Timeline => self.render_timeline(),
         }
         self.update_scroll();
         invalidate(self.graph);

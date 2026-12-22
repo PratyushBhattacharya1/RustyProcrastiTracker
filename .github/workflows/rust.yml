@@ -29,7 +29,7 @@ jobs:
       - name: Drive the Windows UI
         shell: powershell
         timeout-minutes: 4
-        run: .\tests\ui\run.ps1
+        run: .\tests\ui\run.ps1 -ScreenshotDir target\ui-screenshots\light
       - name: Drive the Windows UI in dark mode
         shell: powershell
         timeout-minutes: 4
@@ -40,7 +40,7 @@ jobs:
           try {
             if (-not (Test-Path -LiteralPath $theme)) { New-Item -Path $theme | Out-Null }
             New-ItemProperty -LiteralPath $theme -Name $name -PropertyType DWord -Value 0 -Force | Out-Null
-            .\tests\ui\run.ps1 -ExpectDark
+            .\tests\ui\run.ps1 -ExpectDark -ScreenshotDir target\ui-screenshots\dark
           } finally {
             if ($null -eq $previous) {
               Remove-ItemProperty -LiteralPath $theme -Name $name -ErrorAction SilentlyContinue
@@ -48,6 +48,12 @@ jobs:
               Set-ItemProperty -LiteralPath $theme -Name $name -Value $previous
             }
           }
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: ui-screenshots
+          path: target/ui-screenshots
+          if-no-files-found: ignore
 
   installer:
     name: Windows installer

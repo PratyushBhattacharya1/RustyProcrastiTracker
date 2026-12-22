@@ -1,6 +1,6 @@
 //! The statistics window: the "Statistics" tab with the tree of where the time went and
-//! its filters, tags and Edit menu, and the "Time View" tab with a bar graph per day,
-//! week, month or year. Its layout is the C++ app's (`IDD_PROPPAGE_LARGE` in
+//! its filters, tags and Edit menu, the "Time View" tab with a bar graph per day, week,
+//! month or year, and the "Timeline" tab with one day in order. Its layout is the C++ app's (`IDD_PROPPAGE_LARGE` in
 //! `res/procrastitracker.rc`), its behaviour follows `src/statview.h`, and the numbers
 //! come from [`pt_core::stats`].
 //!
@@ -17,14 +17,16 @@ mod filters;
 mod menu;
 mod tags;
 mod time_view;
+mod timeline;
 mod tree;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use pt_core::stats::graph::{Bar, Period, Slots, Spacing};
+use pt_core::stats::timeline::TimeInHours;
 use pt_core::stats::{self, Accumulation, Filter};
-use pt_core::{Date, NodeId, Tag, Tree};
+use pt_core::{Date, NodeId, Tag};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::Controls::{
@@ -37,6 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DialogBoxParamW, PostMessageW, SetForegroundWindow, WM_APP,
 };
 
+use crate::app::App;
 use crate::controls::{Brush, TrackingTip};
 use crate::util::{instance, local_now, resource};
 
@@ -69,15 +72,33 @@ thread_local! {
 
 /// What the tray menu's "(view)" exports take: what the window last showed, or, if it
 /// hasn't been open yet, every day up to today with nothing filtered out.
-pub fn view_filter(tree: &Tree) -> Filter {
-    VIEW.with_borrow(Clone::clone).unwrap_or_else(|| {
+pub fn view_filter(app: &App) -> Result<Filter, pt_store::Error> {
+    let mut filter = VIEW.with_borrow(Clone::clone).unwrap_or_else(|| {
         let today = local_now().date;
         Filter {
-            first: stats::first_day(tree).map_or(today, |d| d.min(today)),
+            first: stats::first_day(&app.db().tree).map_or(today, |d| d.min(today)),
             last: today,
             ..Filter::default()
         }
-    })
+    });
+    let dates = (filter.first, filter.last);
+    update_hours(app, &mut filter, dates)?;
+    Ok(filter)
+}
+
+/// Works out the time within the filter's hours again, if it has any, for the days from
+/// the first to the last date.
+fn update_hours(
+    app: &App,
+    filter: &mut Filter,
+    dates: (Date, Date),
+) -> Result<(), pt_store::Error> {
+    if let Some(time) = &filter.hours {
+        let tree = &app.db().tree;
+        let intervals = app.store().intervals(tree, &(dates.0..=dates.1))?;
+        filter.hours = Some(TimeInHours::new(time.hours(), tree, &intervals).into());
+    }
+    Ok(())
 }
 
 /// Tells the window, if it is open, that the database changed under it (a merge), so
@@ -128,7 +149,7 @@ fn register_classes() -> bool {
     };
     // SAFETY: controls is a valid INITCOMMONCONTROLSEX.
     let _ = unsafe { InitCommonControlsEx(&controls) };
-    time_view::register_class()
+    time_view::register_class() && timeline::register_class()
 }
 
 /// Runs `f` on the window's state, unless it is closed or busy with another message.
@@ -165,6 +186,22 @@ struct TreeItems {
     scale: u64,
     /// The node of each item: its parameter less one.
     nodes: Vec<NodeId>,
+}
+
+/// The tabs, in order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Statistics,
+    TimeView,
+    Timeline,
+}
+
+impl Page {
+    const ALL: [(Page, &str); 3] = [
+        (Page::Statistics, "Statistics"),
+        (Page::TimeView, "Time View"),
+        (Page::Timeline, "Timeline"),
+    ];
 }
 
 struct Stats {
@@ -215,7 +252,9 @@ struct Stats {
     selected_day: Option<Date>,
     selected_bar: Option<usize>,
     scroll: i32,
-    time_tab: bool,
+
+    timeline: timeline::Timeline,
+    page: Page,
 }
 
 fn dpi_scale(window: HWND, value: i32) -> i32 {

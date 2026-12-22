@@ -46,6 +46,7 @@ pub const CMD_EXPORT_HTML: u16 = u16::from_be_bytes(*b"EH");
 const CMD_EXPORT_PATH_CSV: u16 = u16::from_be_bytes(*b"EC");
 const CMD_EXPORT_TAG_CSV: u16 = u16::from_be_bytes(*b"ET");
 const CMD_EXPORT_JSON: u16 = u16::from_be_bytes(*b"EJ");
+const CMD_EXPORT_TIMELINE_CSV: u16 = u16::from_be_bytes(*b"EI");
 pub const CMD_EXPORT_VIEW: u16 = u16::from_be_bytes(*b"EF");
 pub const CMD_MERGE: u16 = u16::from_be_bytes(*b"MD");
 const CMD_PAUSE_SHORT: u16 = u16::from_be_bytes(*b"P1");
@@ -313,6 +314,7 @@ fn command(window: HWND, id: u16) -> bool {
         CMD_EXPORT_PATH_CSV => exports::report(window, Format::PathsCsv),
         CMD_EXPORT_TAG_CSV => exports::report(window, Format::TagsCsv),
         CMD_EXPORT_JSON => exports::report(window, Format::TreeJson),
+        CMD_EXPORT_TIMELINE_CSV => exports::report(window, Format::TimelineCsv),
         CMD_MERGE => exports::merge(window),
         CMD_PAUSE_SHORT => {
             app::with(|app| app.pause_tracking(Pause::minutes(15)));
@@ -351,6 +353,7 @@ fn show_menu(window: HWND) {
             (CMD_EXPORT_PATH_CSV, w!("Export Paths as CSV...")),
             (CMD_EXPORT_TAG_CSV, w!("Export Tags by Day as CSV...")),
             (CMD_EXPORT_JSON, w!("Export Activity as JSON...")),
+            (CMD_EXPORT_TIMELINE_CSV, w!("Export Timeline as CSV...")),
             (CMD_MERGE, w!("Merge in database..")),
             (CMD_ABOUT, w!("About..")),
         ] {

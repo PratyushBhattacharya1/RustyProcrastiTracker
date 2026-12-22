@@ -38,6 +38,8 @@ public static class Ui
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr hdc, uint flags);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
@@ -134,6 +136,14 @@ public static class Ui
         var info = new GuiThreadInfo { Size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
         return GetGUIThreadInfo(GetWindowThreadProcessId(window, out owner), ref info) &&
             info.Focus != IntPtr.Zero && IsWindowVisible(info.Focus) && IsWindowEnabled(info.Focus);
+    }
+
+    // The width and the height, frame included.
+    public static int[] WindowSize(IntPtr window)
+    {
+        Rect rect;
+        if (!GetWindowRect(window, out rect)) throw new Win32Exception();
+        return new[] { rect.Right - rect.Left, rect.Bottom - rect.Top };
     }
 
     public static int ClientWidth(IntPtr window)

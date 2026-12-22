@@ -34,7 +34,7 @@ use crate::controls::{
 use crate::theme::{self, Theme};
 use crate::util::instance;
 
-use super::{MAIN, START, Stats, invalidate, retry_if_busy, with, with_ref};
+use super::{MAIN, Page, START, Stats, invalidate, retry_if_busy, with, with_ref};
 
 /// The graph window's class.
 pub(super) const GRAPH_CLASS: PCWSTR = w!("PTTIMEGRAPH");
@@ -81,9 +81,18 @@ pub(super) struct Navigation {
     zoomed: bool,
 }
 
+/// Brushes that outlive the painting they are for.
+pub(super) struct GraphBrushes {
+    pub frame: HBRUSH,
+    pub background: HBRUSH,
+    /// Behind what is selected, and around it.
+    pub selection: HBRUSH,
+    pub outline: HBRUSH,
+}
+
 impl Stats {
     /// The first and the last day the graph covers.
-    fn graph_range(&self) -> (Date, Date) {
+    pub(super) fn graph_range(&self) -> (Date, Date) {
         match self.graph_navigation {
             Some(overview) if !overview.zoomed => (overview.first, overview.last),
             _ => (self.filter.first, self.filter.last),
@@ -258,7 +267,7 @@ impl Stats {
         self.graph_node = Some(node);
         self.render();
         tab_select(self.tab, 1);
-        self.show_tab(true);
+        self.show_tab(Page::TimeView);
         // SAFETY: move focus from the hidden tree to a visible control of this dialog.
         let _ = unsafe { SetFocus(Some(self.tab)) };
     }
@@ -359,35 +368,43 @@ impl Stats {
         graph::hit(&self.slots, &layout, x - area.left, self.scroll)
     }
 
+    /// What the graph and the timeline are drawn with, tag colours aside.
+    pub(super) fn graph_brushes(&self, theme: Theme) -> GraphBrushes {
+        // SAFETY: these are stock and system brush handles; the window does not own them.
+        unsafe {
+            match theme {
+                Theme::Light => GraphBrushes {
+                    frame: self.grey.0,
+                    background: self.white.0,
+                    selection: self.selected_brush.0,
+                    outline: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+                },
+                Theme::Dark => theme::DARK.with(|colors| GraphBrushes {
+                    frame: colors.background.0,
+                    background: colors.surface.0,
+                    selection: colors.selected.0,
+                    outline: colors.accent.0,
+                }),
+                Theme::HighContrast => GraphBrushes {
+                    frame: GetSysColorBrush(COLOR_WINDOWTEXT),
+                    background: GetSysColorBrush(COLOR_WINDOW),
+                    selection: GetSysColorBrush(COLOR_WINDOW),
+                    outline: GetSysColorBrush(COLOR_HIGHLIGHT),
+                },
+            }
+        }
+    }
+
     fn paint_graph(&self, hdc: windows::Win32::Graphics::Gdi::HDC) {
         let all = client_rect(self.graph);
         let area = self.graph_area();
         let theme = theme::of(self.dialog);
-        // SAFETY: these are stock and system brush handles; the window does not own them.
-        let (frame, background, selection, outline) = unsafe {
-            match theme {
-                Theme::Light => (
-                    self.grey.0,
-                    self.white.0,
-                    self.selected_brush.0,
-                    HBRUSH(GetStockObject(BLACK_BRUSH).0),
-                ),
-                Theme::Dark => theme::DARK.with(|colors| {
-                    (
-                        colors.background.0,
-                        colors.surface.0,
-                        colors.selected.0,
-                        colors.accent.0,
-                    )
-                }),
-                Theme::HighContrast => (
-                    GetSysColorBrush(COLOR_WINDOWTEXT),
-                    GetSysColorBrush(COLOR_WINDOW),
-                    GetSysColorBrush(COLOR_WINDOW),
-                    GetSysColorBrush(COLOR_HIGHLIGHT),
-                ),
-            }
-        };
+        let GraphBrushes {
+            frame,
+            background,
+            selection,
+            outline,
+        } = self.graph_brushes(theme);
         // SAFETY: the paint DC of our own window, for the length of WM_PAINT.
         unsafe {
             FillRect(hdc, &all, frame);

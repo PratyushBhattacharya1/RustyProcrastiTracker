@@ -1,7 +1,9 @@
 #Requires -Version 5.1
 param(
     [string]$BinDir = (Join-Path $PSScriptRoot '..\..\target\debug'),
-    [switch]$ExpectDark
+    [switch]$ExpectDark,
+    # Where to save pictures of some windows, for people to look at.
+    [string]$ScreenshotDir = ''
 )
 
 Set-StrictMode -Version Latest
@@ -13,6 +15,8 @@ $dbScript = Join-Path $PSScriptRoot 'database.py'
 Add-Type -Path (Join-Path $PSScriptRoot 'Win32.cs') -ReferencedAssemblies 'Accessibility'
 [void][Ui]::SetProcessDPIAware()
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+if ($ScreenshotDir) { [void](New-Item -ItemType Directory -Force -Path $ScreenshotDir) }
 
 function Run-Tool([string]$Exe, [string[]]$Arguments) {
     & $Exe @Arguments
@@ -93,6 +97,21 @@ function Save-Export([int]$Command, [string]$Title, [string]$Path) {
         throw
     }
     [void][Ui]::Send($main, 0, 0, [IntPtr]::Zero) # Wait for the export handler to finish.
+}
+
+function Save-Screenshot([IntPtr]$Window, [string]$Name) {
+    if (-not $ScreenshotDir) { return }
+    $size = [Ui]::WindowSize($Window)
+    $bitmap = [Drawing.Bitmap]::new($size[0], $size[1])
+    try {
+        $graphics = [Drawing.Graphics]::FromImage($bitmap)
+        $hdc = $graphics.GetHdc()
+        [void][Ui]::PrintWindow($Window, $hdc, 2) # PW_RENDERFULLCONTENT
+        $graphics.ReleaseHdc($hdc)
+        $graphics.Dispose()
+        $bitmap.Save((Join-Path (Resolve-Path -LiteralPath $ScreenshotDir).Path "$Name.png"))
+    }
+    finally { $bitmap.Dispose() }
 }
 
 # These use the open Statistics window's $stats, $tree, $tabs, $graph and $restore.
@@ -360,6 +379,69 @@ try {
     [void](Wait-For 'the Unicode text filter to keep one fixture row' {
         [Ui]::VisibleTreeRows($tree, $visible) -eq 1 -and [Ui]::VisibleTreeRows($tree, $filtered) -eq 0
     })
+
+    Write-Host 'Limit Statistics to a time of day'
+    # The fixture was in front from 10:00 to 10:10. The lists go by half hours.
+    foreach ($case in @(@(21, 47, 0), @(20, 20, 1))) {
+        [Ui]::Post($stats, [Ui]::Command, 1050, [IntPtr]::Zero)
+        $filters = Find-Window '#32770' 'Statistics Filters'
+        foreach ($choice in @(@(1088, $case[0]), @(1089, $case[1]))) {
+            $combo = Find-Control $filters $choice[0]
+            [void][Ui]::Send($combo, [Ui]::ComboSelect, $choice[1], [IntPtr]::Zero)
+        }
+        Save-Screenshot $filters 'filters'
+        [Ui]::Post($filters, [Ui]::Command, 1, [IntPtr]::Zero)
+        Close-Wait $filters
+        [void](Wait-For "$($case[2]) fixture rows from half hour $($case[0])" {
+            [Ui]::VisibleTreeRows($tree, $visible) -eq $case[2]
+        })
+    }
+    [Ui]::Post($stats, [Ui]::Command, 1050, [IntPtr]::Zero)
+    $filters = Find-Window '#32770' 'Statistics Filters'
+    [Ui]::Post($filters, [Ui]::Command, 1055, [IntPtr]::Zero)
+    [Ui]::Post($filters, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $filters
+
+    Write-Host 'Timeline shows a day in order and follows the date range'
+    $rows = Find-Control $stats 1087
+    $strip = Find-Control $stats 1086
+    $summary = Find-Control $stats 1085
+    $priorDay = '0:10:00 tracked, from 10:00:00 to 10:10:00'
+    [Ui]::Text((Find-Control $stats 1019), '')
+    Select-Combo $stats 1039 1 # Yesterday
+    [Ui]::ClickTab($tabs, 'Timeline')
+    [void](Wait-For 'the timeline to show' { [Ui]::IsWindowVisible($rows) })
+    if ([Ui]::IsWindowVisible($tree)) { throw 'The Statistics tree stayed visible beside the timeline' }
+    [void](Wait-For 'the one interval of the prior day' {
+        [Ui]::ReadText($summary) -eq $priorDay -and
+        [Ui]::Send($rows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -eq 1 # LVM_GETITEMCOUNT
+    })
+    # The strip shows 10:00 to 11:00, so the interval is its first sixth.
+    $x = [int]([Ui]::ClientWidth($strip) / 12)
+    [Ui]::Post($strip, 0x0201, 1, [IntPtr]((40 -shl 16) -bor $x)) # WM_LBUTTONDOWN
+    [void](Wait-For 'a click on the strip to select its row' {
+        [Ui]::Send($rows, 0x100C, -1, [IntPtr]1).ToInt32() -eq 0 # LVM_GETNEXTITEM, LVNI_FOCUSED
+    })
+    [Ui]::Post((Find-Control $stats 1083), [Ui]::Click, 0, [IntPtr]::Zero) # Next day
+    [void](Wait-For 'the time tracked today' {
+        [Ui]::ReadText($summary) -ne $priorDay -and
+        [Ui]::Send($rows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -gt 1
+    })
+    Save-Screenshot $stats 'timeline'
+    Select-Combo $stats 1084 1 # By window
+    Save-Screenshot $stats 'timeline-windows'
+    [Ui]::Post((Find-Control $stats 1081), [Ui]::Click, 0, [IntPtr]::Zero) # Previous day
+    [void](Wait-For 'the prior day to return' { [Ui]::ReadText($summary) -eq $priorDay })
+    Select-Combo $stats 1039 10 # All Time
+    [Ui]::Text((Find-Control $stats 1019), $search)
+    [void](Wait-For 'the text filter to leave nothing of today' {
+        [Ui]::Send($rows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -eq 0
+    })
+    [Ui]::ClickTab($tabs, 'Statistics')
+    [void](Wait-For 'the Statistics tree to show' { [Ui]::IsWindowVisible($tree) })
+    [void](Wait-For 'the text filter to apply to All Time' {
+        [Ui]::VisibleTreeRows($tree, $visible) -eq 1 -and [Ui]::VisibleTreeRows($tree, $filtered) -eq 0
+    })
     [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
     Close-Wait $stats
 
@@ -381,7 +463,9 @@ try {
     Save-Export 0x4543 'Save Path CSV As...' $pathsCsv # EC
     Save-Export 0x4554 'Save Daily Tag CSV As...' $tagsCsv # ET
     Save-Export 0x454A 'Save Activity JSON As...' $treeJson # EJ
-    Run-Tool $python @($dbScript, 'reports', $pathsCsv, $tagsCsv, $treeJson)
+    $timelineCsv = Join-Path $scratch 'timeline.csv'
+    Save-Export 0x4549 'Save Timeline CSV As...' $timelineCsv # EI
+    Run-Tool $python @($dbScript, 'reports', $pathsCsv, $tagsCsv, $treeJson, $timelineCsv)
     [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
     $scriptPaths = Join-Path $scratch 'scripted-paths.csv'
     $scriptTags = Join-Path $scratch 'scripted-tags.csv'
@@ -389,7 +473,9 @@ try {
     Run-Tool $dbTool @('export-csv', $db, $scriptPaths, '--text', $search)
     Run-Tool $dbTool @('export-tags-csv', $db, $scriptTags, '--text', $search)
     Run-Tool $dbTool @('export-json', $db, $scriptTree, '--text', $search)
-    Run-Tool $python @($dbScript, 'reports', $scriptPaths, $scriptTags, $scriptTree)
+    $scriptTimeline = Join-Path $scratch 'scripted-timeline.csv'
+    Run-Tool $dbTool @('export-timeline-csv', $db, $scriptTimeline, '--text', $search, '--hours', '9:00-11:00')
+    Run-Tool $python @($dbScript, 'reports', $scriptPaths, $scriptTags, $scriptTree, $scriptTimeline)
 
     Write-Host 'Merge a .PT file and a SQLite file from the open dialog'
     foreach ($path in @($mergePt, $mergeSqlite)) {

@@ -10,7 +10,7 @@ use pt_core::stats::{
     Filter,
     reports::{self, Format},
 };
-use pt_core::{Database, Date};
+use pt_core::{Database, Date, Interval};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 use crate::legacy::{ExportReport, convert_legacy, export_legacy};
@@ -159,12 +159,14 @@ pub fn export_database(path: &Path, db: &mut Database) -> Result<Option<ExportRe
     Ok(report)
 }
 
-/// Writes a CSV or JSON report beside its destination before publishing it.
+/// Writes a CSV or JSON report beside its destination before publishing it. The timeline
+/// is made from `intervals` (see [`reports::write`]).
 pub fn export_report(
     path: &Path,
     db: &Database,
     filter: &Filter,
     format: Format,
+    intervals: &[Interval],
     overwrite: bool,
 ) -> io::Result<()> {
     let directory = path
@@ -174,7 +176,7 @@ pub fn export_report(
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
     {
         let mut out = BufWriter::new(temporary.as_file_mut());
-        reports::write(&mut out, db, filter, format)?;
+        reports::write(&mut out, db, filter, format, intervals)?;
         out.flush()?;
     }
     temporary.as_file().sync_all()?;

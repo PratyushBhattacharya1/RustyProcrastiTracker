@@ -195,13 +195,20 @@ The app also records when time was spent, as intervals beside each day's totals,
 Advanced Settings turns that off. They move, merge and go away with the day records they
 belong to. `.PT` files can't hold them.
 
+The Timeline tab shows one day in order, coloured by tag, by program, window or tag. It
+starts at the last day of the date range and follows the Statistics filters. Filters can
+also limit the statistics to a time of day, such as 9:00 to 17:00 or 22:00 to 6:00. That
+counts only time recorded with its start, and turns the date-range edits off, since those
+change whole days.
+
 A database from an older version is upgraded when it is opened, and a copy of it as it
 was stays in the same folder.
 
 A left click on the tray icon opens Statistics. The right-click menu can pause
 tracking for 15 minutes, an hour, or until resumed. The paused icon has two bars.
 
-The tray also exports the current view as path CSV, daily tag CSV, or a JSON tree.
+The tray also exports the current view as path CSV, daily tag CSV, timeline CSV, or a
+JSON tree.
 The same formats are available from pt-db. See the [database guide](database.md).
 
 Time View can leave gaps on empty weekdays or all empty days. Hover shows tag times.

@@ -12,7 +12,7 @@
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pt_core::Database;
 use pt_core::stats::{self as core_stats, export, reports::Format};
@@ -26,7 +26,7 @@ use windows::Win32::UI::Controls::Dialogs::{
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_ICONWARNING, MB_OK};
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
-use crate::app;
+use crate::app::{self, App};
 use crate::stats;
 use crate::util::message;
 
@@ -74,8 +74,9 @@ pub fn export_html(owner: HWND) {
                 return None;
             }
             let tree = &app.db().tree;
-            let acc = core_stats::accumulate(tree, &stats::view_filter(tree));
-            Some(export::html(tree, &acc))
+            let page = stats::view_filter(app)
+                .map(|filter| export::html(tree, &core_stats::accumulate(tree, &filter)));
+            Some(page.map_err(|e| e.to_string()))
         });
         let Some(page) = page else {
             return;
@@ -84,7 +85,8 @@ pub fn export_html(owner: HWND) {
             refused(owner);
             return;
         };
-        if let Err(e) = std::fs::write(&path, page) {
+        let written = page.and_then(|page| std::fs::write(&path, page).map_err(|e| e.to_string()));
+        if let Err(e) = written {
             failed(owner, &format!("Couldn't write {}: {e}", path.display()));
         }
     });
@@ -107,6 +109,7 @@ pub fn report(owner: HWND, format: Format) {
                 JSON_FILES,
                 "json",
             ),
+            Format::TimelineCsv => ("Save Timeline CSV As...", "timeline.csv", CSV_FILES, "csv"),
         };
         let Some(path) = save_file_name(owner, title, name, files, extension) else {
             return;
@@ -115,14 +118,7 @@ pub fn report(owner: HWND, format: Format) {
             if app.is_own_database(&path) {
                 return None;
             }
-            let db = app.db();
-            Some(export_report(
-                &path,
-                db,
-                &stats::view_filter(&db.tree),
-                format,
-                true,
-            ))
+            Some(write_report(app, &path, format))
         });
         match saved {
             Some(Some(Ok(()))) | None => {}
@@ -133,6 +129,19 @@ pub fn report(owner: HWND, format: Format) {
             ),
         }
     });
+}
+
+fn write_report(app: &App, path: &Path, format: Format) -> Result<(), String> {
+    let db = app.db();
+    let filter = stats::view_filter(app).map_err(|e| e.to_string())?;
+    let intervals = match format {
+        Format::TimelineCsv => app
+            .store()
+            .intervals(&db.tree, &(filter.first..=filter.last))
+            .map_err(|e| e.to_string())?,
+        _ => Vec::new(),
+    };
+    export_report(path, db, &filter, format, &intervals, true).map_err(|e| e.to_string())
 }
 
 /// Writes the database cut down to the last view, for another copy of the app.
@@ -151,19 +160,7 @@ pub fn export_view(owner: HWND) {
             if app.is_own_database(&path) {
                 return None;
             }
-            let tree = &app.db().tree;
-            let filter = stats::view_filter(tree);
-            let acc = core_stats::accumulate(tree, &filter);
-            // No `.PT` file has intervals.
-            let intervals = if is_legacy_name(&path) {
-                Ok(Vec::new())
-            } else {
-                app.store().intervals(tree, &(filter.first..=filter.last))
-            };
-            Some(intervals.map(|intervals| Database {
-                settings: app.settings().clone(),
-                tree: export::view_tree(tree, &filter, &acc, &intervals),
-            }))
+            Some(view_database(app, is_legacy_name(&path)))
         });
         let Some(view) = view else {
             return;
@@ -199,6 +196,23 @@ pub fn export_view(owner: HWND) {
             Err(e) => couldnt_export(e),
         }
     });
+}
+
+/// The database cut down to the last view.
+fn view_database(app: &App, legacy: bool) -> Result<Database, pt_store::Error> {
+    let tree = &app.db().tree;
+    let filter = stats::view_filter(app)?;
+    let acc = core_stats::accumulate(tree, &filter);
+    // No `.PT` file has intervals.
+    let intervals = if legacy {
+        Vec::new()
+    } else {
+        app.store().intervals(tree, &(filter.first..=filter.last))?
+    };
+    Ok(Database {
+        settings: app.settings().clone(),
+        tree: export::view_tree(tree, &filter, &acc, &intervals),
+    })
 }
 
 /// What the `.PT` format couldn't hold, if anything. That it has no intervals goes

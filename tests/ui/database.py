@@ -98,6 +98,15 @@ def main():
             raise SystemExit("JSON did not preserve the filtered tree")
         if "tracking_rules" in tree:
             raise SystemExit("JSON disclosed private tracking rules")
+        with Path(filenames[3]).open(encoding="utf-8", newline="") as file:
+            timeline = [
+                (row["start"], row["end"], row["seconds"], row["path"], row["tag"])
+                for row in csv.DictReader(file)
+            ]
+        if timeline != [
+            ("2020-01-02 10:00:00", "2020-01-02 10:10:00", "600", "UI fixture СЕБЕ", "UI custom tag")
+        ]:
+            raise SystemExit("Timeline CSV did not preserve the filtered interval")
         return
     path = Path(filename)
     with closing(sqlite3.connect(path.as_uri() + "?mode=" + (

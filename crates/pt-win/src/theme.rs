@@ -136,6 +136,15 @@ pub fn of(dialog: HWND) -> Theme {
     Theme::from_data(data)
 }
 
+/// What text on a theme's window background is drawn in.
+pub fn text_color(theme: Theme) -> COLORREF {
+    match theme {
+        Theme::Dark => TEXT,
+        // SAFETY: a system color query.
+        _ => COLORREF(unsafe { GetSysColor(COLOR_WINDOWTEXT) }),
+    }
+}
+
 fn apply(dialog: HWND, theme: Theme) {
     let dark = theme == Theme::Dark;
     let enabled = i32::from(dark);

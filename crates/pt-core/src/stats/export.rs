@@ -15,7 +15,9 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use super::{Accumulation, Filter, counted, format_duration, format_stats, in_range, stats_parent};
+use super::{
+    Accumulation, Filter, counted, days_in_view, format_duration, format_stats, stats_parent,
+};
 use crate::{Interval, NodeId, Tree};
 
 /// The statistics in `acc` as an HTML page: each node's name and numbers, with a table
@@ -113,7 +115,7 @@ pub fn view_tree(tree: &Tree, filter: &Filter, acc: &Accumulation, intervals: &[
         let node = tree.node(theirs);
         if counts[theirs.index()] {
             kept.insert(theirs, ours);
-            for &day in in_range(node.days(), filter) {
+            for &day in days_in_view(tree, theirs, filter).iter() {
                 view.add_day(ours, day);
             }
         }
@@ -130,8 +132,17 @@ pub fn view_tree(tree: &Tree, filter: &Filter, acc: &Accumulation, intervals: &[
     }
     let dates = filter.first..=filter.last;
     for interval in intervals.iter().filter(|i| dates.contains(&i.day)) {
-        if let Some(&node) = kept.get(&interval.node) {
-            view.add_interval(Interval { node, ..*interval });
+        let Some(&node) = kept.get(&interval.node) else {
+            continue;
+        };
+        if view.node(node).day(interval.day).is_some() {
+            for span in filter.parts(interval.span) {
+                view.add_interval(Interval {
+                    node,
+                    span,
+                    ..*interval
+                });
+            }
         }
     }
     view

@@ -6,9 +6,9 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateMenu, CreatePopupMenu, MB_DEFBUTTON2, MB_ICONEXCLAMATION, MB_ICONWARNING,
-    MB_OK, MB_OKCANCEL, MESSAGEBOX_STYLE, MF_POPUP, MF_SEPARATOR, MF_STRING, MessageBoxW,
-    SM_CYMENU, SetMenu,
+    AppendMenuW, CreateMenu, CreatePopupMenu, MB_DEFBUTTON2, MB_ICONEXCLAMATION,
+    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MESSAGEBOX_STYLE, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, MessageBoxW, SM_CYMENU, SetMenu,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -220,6 +220,16 @@ fn edit_in_range(dialog: HWND, delete: bool) {
     };
     let (first, last) = (filter.first, filter.last);
     if first > last {
+        return;
+    }
+    if filter.hours.is_some() {
+        message_box(
+            dialog,
+            "This would change whole days, but the view only shows some hours of them. \
+             Clear the time of day in Filters first.",
+            "Edit Time in Date Range",
+            MB_OK | MB_ICONINFORMATION,
+        );
         return;
     }
     let changed = if delete {
