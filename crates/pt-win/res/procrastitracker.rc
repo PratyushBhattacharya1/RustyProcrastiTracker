@@ -31,6 +31,7 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 // Icon with lowest ID value placed first to ensure application icon
 // remains consistent on all systems.
 IDI_PROCRASTITRACKER    ICON                    "procrastitracker.ico"
+IDI_TRACKING_PAUSED    ICON                    "tracking-paused.ico"
 
 /////////////////////////////////////////////////////////////////////////////
 //

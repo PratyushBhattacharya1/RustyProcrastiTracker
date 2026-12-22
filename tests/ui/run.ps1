@@ -332,6 +332,35 @@ try {
     [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
     Close-Wait $stats
 
+    Write-Host 'Tray left click opens Statistics and pause stops new samples'
+    [Ui]::Post($main, 0x0401, 1, [IntPtr]0x0202) # WM_TRAY, WM_LBUTTONUP
+    $stats = Find-Window '#32770' 'Statistics View'
+    [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $stats
+    [void][Ui]::Send($main, [Ui]::Command, 0x504D, [IntPtr]::Zero) # PM
+    $sample = [Windows.Forms.Form]::new()
+    $sample.Text = "PT UI paused $token"
+    $sample.Show()
+    $pausedPath = "$processName - $($sample.Text)"
+    [void](Wait-For 'the paused fixture window to get focus' {
+        [Ui]::Activate($sample.Handle)
+        [Ui]::GetForegroundWindow() -eq $sample.Handle
+    })
+    Start-Sleep -Seconds 3
+    [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
+    if ([int](Run-Tool $python @($dbScript, 'sample', $db, $pausedPath)) -ne 0) {
+        throw 'A new sample was recorded while paused'
+    }
+    $sample.Text = "PT UI resumed $token"
+    [void][Ui]::Send($main, [Ui]::Command, 0x5250, [IntPtr]::Zero) # RP
+    [void](Wait-For 'tracking to resume from the tray command' {
+        [Ui]::Activate($sample.Handle)
+        [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
+        [int](Run-Tool $python @($dbScript, 'sample', $db, "$processName - $($sample.Text)")) -gt 0
+    })
+    $sample.Dispose()
+    $sample = $null
+
     [Ui]::Post($main, [Ui]::Command, 0x4558, [IntPtr]::Zero) # EX
     if (-not $app.WaitForExit(10000) -or $app.ExitCode -ne 0) { throw 'Test app did not exit cleanly' }
     Write-Host 'Windows UI tests passed'
