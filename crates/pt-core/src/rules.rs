@@ -286,7 +286,10 @@ mod tests {
         );
 
         let at = LocalTime::new(Date::from_ymd(2026, 12, 1).unwrap(), 10, 15).unwrap();
-        let hit = Hit::Away { seconds: 10 };
+        let hit = Hit::Away {
+            seconds: 10,
+            ended_ago: 0,
+        };
         let news = record_foreground(&mut db, &rules, "Mail", "", "News title", at, hit).unwrap();
         assert_eq!(db.tree.node(news).tag(), 2);
         db.tree.set_tag(news, 4);

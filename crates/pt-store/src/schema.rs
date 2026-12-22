@@ -11,7 +11,7 @@ pub const APPLICATION_ID: i64 = 0x5054_4442;
 
 /// `PRAGMA user_version` this crate writes. Bump it with a migration in [`init`] for
 /// every schema change.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// The activity tables. Version 2 allowed variable tag counts.
 ///
@@ -101,6 +101,50 @@ CREATE TABLE tracking_rules (
 );
 ";
 
+/// When time was spent, since version 6.
+const INTERVALS_SCHEMA: &str = "
+-- When a node was in front. Each row belongs to the days row with the same node and day.
+CREATE TABLE intervals (
+    day     INTEGER NOT NULL,
+    node    INTEGER NOT NULL REFERENCES nodes (id),
+    -- Seconds since 1970-01-01 00:00 on the local wall clock, not UTC. The calendar date
+    -- can differ from day: days can start after midnight, and away time can begin on the
+    -- day before.
+    start   INTEGER NOT NULL,
+    seconds INTEGER NOT NULL,
+    PRIMARY KEY (day, node, start)
+) WITHOUT ROWID;
+
+-- Intervals with readable local times and paths, for querying by hand.
+CREATE VIEW interval_records AS
+SELECT p.path,
+       datetime(i.start, 'unixepoch') AS start_time,
+       datetime(i.start + i.seconds, 'unixepoch') AS end_time,
+       i.seconds,
+       i.day,
+       i.node
+FROM intervals i JOIN node_paths p ON p.id = i.node;
+";
+
+/// The version of a database of ours that [`init`] would upgrade.
+pub fn outdated(conn: &Connection) -> Result<Option<i64>, Error> {
+    // Take the writer lock, as `init` does. A file that another program is writing to then
+    // fails here, and not after each try has copied it.
+    let tx =
+        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(not_a_database)?;
+    let app_id: i64 = tx
+        .pragma_query_value(None, "application_id", |r| r.get(0))
+        .map_err(not_a_database)?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if app_id != APPLICATION_ID || !(1..SCHEMA_VERSION).contains(&version) {
+        return Ok(None);
+    }
+    // A read-only file gives out the lock all the same. This write, which is rolled back,
+    // is what it refuses.
+    tx.pragma_update(None, "user_version", version)?;
+    Ok(Some(version))
+}
+
 /// Checks that `conn` is a database this crate can use, creating the schema in an
 /// empty file, and sets the connection up the way the store expects.
 pub fn init(conn: &Connection) -> Result<(), Error> {
@@ -128,7 +172,7 @@ pub fn init(conn: &Connection) -> Result<(), Error> {
     } else {
         match version {
             1 => migrate_tags(&tx)?,
-            2..=4 => {}
+            2..=5 => {}
             SCHEMA_VERSION => return Ok(()),
             v if v > SCHEMA_VERSION => return Err(Error::NewerSchema(v)),
             _ => return Err(Error::NotOurs),
@@ -137,7 +181,9 @@ pub fn init(conn: &Connection) -> Result<(), Error> {
     if matches!(version, 3 | 4) {
         tx.execute_batch("ALTER TABLE tracking_rules RENAME TO previous_rules")?;
     }
-    tx.execute_batch(RULES_SCHEMA)?;
+    if version < 5 {
+        tx.execute_batch(RULES_SCHEMA)?;
+    }
     if matches!(version, 3 | 4) {
         let source_tag = if version == 4 { "tag" } else { "NULL" };
         tx.execute_batch(&format!(
@@ -146,6 +192,7 @@ pub fn init(conn: &Connection) -> Result<(), Error> {
              DROP TABLE previous_rules;"
         ))?;
     }
+    tx.execute_batch(INTERVALS_SCHEMA)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())
@@ -169,6 +216,12 @@ fn migrate_tags(tx: &Transaction<'_>) -> Result<(), Error> {
         [pt_legacy::MAX_TAGS as i64],
     )?;
     Ok(())
+}
+
+/// Whether the file is of a version that has intervals.
+pub fn has_intervals(conn: &Connection) -> Result<bool, Error> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    Ok(version >= 6)
 }
 
 /// Checks that `conn` is a database this crate can read, without writing anything to
@@ -204,7 +257,10 @@ mod tests {
     fn a_delayed_migrator_leaves_custom_tags_alone() {
         let conn = Connection::open_in_memory().unwrap();
         init(&conn).unwrap();
-        conn.execute_batch("DROP TABLE tracking_rules").unwrap();
+        conn.execute_batch(
+            "DROP TABLE tracking_rules; DROP VIEW interval_records; DROP TABLE intervals",
+        )
+        .unwrap();
         conn.pragma_update(None, "user_version", 1).unwrap();
         init(&conn).unwrap();
         conn.execute("INSERT INTO tags VALUES (15, 'custom', '#010203')", [])

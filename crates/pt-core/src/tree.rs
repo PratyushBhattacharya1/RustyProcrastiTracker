@@ -1,9 +1,9 @@
 //! The tree of everything tracked.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
-use crate::{Date, Day};
+use crate::{Date, Day, Interval, IntervalEdit, Span};
 
 /// A node's handle within one [`Tree`]. Handles are positions in the tree's arena: they
 /// stay valid until the node is removed and are never reused for another node, but they
@@ -103,6 +103,9 @@ pub struct Changes {
     removed: BTreeSet<u32>,
     days: BTreeSet<(NodeId, Date)>,
     removed_days: BTreeSet<(NodeId, Date)>,
+    /// The intervals of [`Changes::intervals`], in the order they were added.
+    pub(crate) intervals: BTreeMap<(Date, NodeId), Vec<Span>>,
+    pub(crate) interval_edits: Vec<IntervalEdit>,
 }
 
 impl Changes {
@@ -112,10 +115,13 @@ impl Changes {
             && self.removed.is_empty()
             && self.days.is_empty()
             && self.removed_days.is_empty()
+            && self.intervals.is_empty()
+            && self.interval_edits.is_empty()
     }
 
-    /// The whole tree has to be written: it is new, or was replaced wholesale. The other
-    /// lists are empty when this is set.
+    /// The whole tree has to be written: it is new, or was replaced wholesale. The lists
+    /// of nodes and days are empty when this is set; those about intervals aren't, since
+    /// the tree doesn't hold the saved ones.
     pub fn everything(&self) -> bool {
         self.everything
     }
@@ -143,6 +149,8 @@ impl Changes {
     pub(crate) fn set_everything(&mut self) {
         *self = Changes {
             everything: true,
+            intervals: mem::take(&mut self.intervals),
+            interval_edits: mem::take(&mut self.interval_edits),
             ..Changes::default()
         };
     }
@@ -244,6 +252,8 @@ pub struct Tree {
     pub(crate) live: usize,
     pub(crate) next_key: u32,
     pub(crate) changes: Changes,
+    /// The interval that samples are adding to ([`Tree::extend_interval`]).
+    pub(crate) run: Option<Interval>,
 }
 
 impl Default for Tree {
@@ -270,6 +280,7 @@ impl Tree {
                 everything: true,
                 ..Changes::default()
             },
+            run: None,
         }
     }
 
@@ -460,6 +471,7 @@ impl Tree {
         let i = days.binary_search_by_key(&date, |d| d.date).ok()?;
         let day = days.remove(i);
         self.changes.day_removed(id, date);
+        self.drop_intervals(date, id, self.node(id).key);
         Some(day)
     }
 
@@ -514,6 +526,7 @@ impl Tree {
         let removed: Vec<_> = days.drain(indices).map(|day| day.date).collect();
         for &date in &removed {
             self.changes.day_removed(id, date);
+            self.drop_intervals(date, id, self.node(id).key);
         }
         !removed.is_empty()
     }
@@ -544,6 +557,9 @@ impl Tree {
         let mut stack = vec![id];
         while let Some(n) = stack.pop() {
             let node = self.drop_node(n);
+            for day in &node.days {
+                self.drop_intervals(day.date, n, node.key);
+            }
             stack.extend(node.children);
         }
         true
@@ -582,6 +598,7 @@ impl Tree {
         while let Some((s, d)) = pairs.pop() {
             for day in mem::take(&mut self.node_mut(s).days) {
                 self.add_day(d, day);
+                self.move_intervals(day.date, s, d);
             }
             for child in mem::take(&mut self.node_mut(s).children) {
                 match self.child_position(d, &self.node(child).name) {
@@ -610,9 +627,11 @@ impl Tree {
     /// database. Existing nodes keep their assignments, including inherited tags.
     pub(crate) fn merge_tagged_tree(&mut self, other: &Tree, tags: &[usize]) {
         let source_root = tags.get(other.node(ROOT).tag).copied().unwrap_or(0);
+        let mut counterpart = vec![ROOT; other.id_bound()];
         let mut pairs = vec![(ROOT, ROOT, source_root, self.node(ROOT).tag)];
         while let Some((theirs, ours, source_tag, dest_tag)) = pairs.pop() {
             let node = other.node(theirs);
+            counterpart[theirs.index()] = ours;
             for &day in &node.days {
                 self.add_day(ours, day);
             }
@@ -639,6 +658,13 @@ impl Tree {
                 let effective = if mine_tag == 0 { dest_tag } else { mine_tag };
                 pairs.push((child, mine, inherited, effective));
             }
+        }
+        // The other tree holds its intervals as unsaved ones (`pt_store::read_database`).
+        for interval in other.changes.intervals() {
+            self.add_interval(Interval {
+                node: counterpart[interval.node.index()],
+                ..interval
+            });
         }
     }
 
@@ -698,6 +724,7 @@ impl Tree {
             for day in short {
                 self.changes.day_removed(id, day.date);
                 self.add_day(parent, day);
+                self.move_intervals(day.date, id, parent);
                 stats.days_moved += 1;
             }
             if emptied {

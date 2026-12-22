@@ -105,6 +105,11 @@ impl App {
         &self.db
     }
 
+    /// The open database file, for what the tree doesn't hold.
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
     /// The database, for the statistics window's edits. The tree records what changes,
     /// so the next autosave writes it.
     pub fn db_mut(&mut self) -> &mut Database {
@@ -301,10 +306,10 @@ impl App {
         }
     }
 
-    /// Records `seconds` of away time as `text`, now.
-    pub fn record_away(&mut self, text: &str, seconds: u32) {
+    /// Records `seconds` of away time as `text`, now. They ended `ended_ago` seconds back.
+    pub fn record_away(&mut self, text: &str, seconds: u32, ended_ago: u32) {
         let at = local_now();
-        let hit = Hit::Away { seconds };
+        let hit = Hit::Away { seconds, ended_ago };
         if let Some(rules) = &self.tracking_rules {
             track::record_tagged(&mut self.db, rules, text, at, hit);
         } else {
@@ -463,7 +468,7 @@ pub fn away(window: HWND, seconds: u32) {
         }
         match track::away_action(&app.db.settings, seconds) {
             AwayAction::RecordOther => {
-                app.record_away(AWAY_OTHER, seconds);
+                app.record_away(AWAY_OTHER, seconds, 0);
                 false
             }
             AwayAction::Ask => true,

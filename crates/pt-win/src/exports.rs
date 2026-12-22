@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use pt_core::Database;
 use pt_core::stats::{self as core_stats, export, reports::Format};
-use pt_store::{ExportReport, export_database, export_report, read_database};
+use pt_store::{ExportReport, export_database, export_report, is_legacy_name, read_database};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Controls::Dialogs::{
     CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_ALLOWMULTISELECT,
@@ -154,17 +154,36 @@ pub fn export_view(owner: HWND) {
             let tree = &app.db().tree;
             let filter = stats::view_filter(tree);
             let acc = core_stats::accumulate(tree, &filter);
-            Some(Database {
+            // No `.PT` file has intervals.
+            let intervals = if is_legacy_name(&path) {
+                Ok(Vec::new())
+            } else {
+                app.store().intervals(tree, &(filter.first..=filter.last))
+            };
+            Some(intervals.map(|intervals| Database {
                 settings: app.settings().clone(),
-                tree: export::view_tree(tree, &filter, &acc),
-            })
+                tree: export::view_tree(tree, &filter, &acc, &intervals),
+            }))
         });
         let Some(view) = view else {
             return;
         };
-        let Some(mut view) = view else {
+        let Some(view) = view else {
             refused(owner);
             return;
+        };
+        let couldnt_export = |e| {
+            failed(
+                owner,
+                &format!("Couldn't export to {}: {e}", path.display()),
+            )
+        };
+        let mut view = match view {
+            Ok(view) => view,
+            Err(e) => {
+                couldnt_export(e);
+                return;
+            }
         };
         // These rules can contain private names that never appeared in the view.
         let skipped_rules = view.settings.rules.len();
@@ -177,15 +196,13 @@ pub fn export_view(owner: HWND) {
                 }
             }
             Ok(None) => {}
-            Err(e) => failed(
-                owner,
-                &format!("Couldn't export to {}: {e}", path.display()),
-            ),
+            Err(e) => couldnt_export(e),
         }
     });
 }
 
-/// What the `.PT` format couldn't hold, if anything.
+/// What the `.PT` format couldn't hold, if anything. That it has no intervals goes
+/// without saying: every export would say so.
 fn lost_in_export(report: &ExportReport) -> Option<String> {
     let mut lost = Vec::new();
     if report.skipped_days > 0 {

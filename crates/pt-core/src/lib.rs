@@ -17,6 +17,7 @@ mod build;
 pub mod date;
 mod day;
 pub mod idle_tail;
+pub mod intervals;
 pub mod rules;
 mod settings;
 pub mod split;
@@ -28,6 +29,7 @@ mod tree;
 pub use build::{BuildReport, MAX_KEY, TreeBuilder};
 pub use date::Date;
 pub use day::Day;
+pub use intervals::{Interval, IntervalEdit, Span};
 pub use settings::{Rgb, SETTING_NAMES, SETTING_RANGES, Settings, Tag};
 pub use tree::{Changes, CullStats, Descendants, MergeError, Node, NodeId, Shape, Tree};
 

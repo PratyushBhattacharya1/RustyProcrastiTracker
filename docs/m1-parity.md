@@ -191,6 +191,13 @@ A Tracking Rule can keep a foreground program active. Advanced Settings can
 count camera or microphone use as activity and discard time before an idle timeout.
 With idle-time removal on, recent time during a pause appears after activity resumes.
 
+The app also records when time was spent, as intervals beside each day's totals, unless
+Advanced Settings turns that off. They move, merge and go away with the day records they
+belong to. `.PT` files can't hold them.
+
+A database from an older version is upgraded when it is opened, and a copy of it as it
+was stays in the same folder.
+
 A left click on the tray icon opens Statistics. The right-click menu can pause
 tracking for 15 minutes, an hour, or until resumed. The paused icon has two bars.
 

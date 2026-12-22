@@ -3,8 +3,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::mem;
 
-use crate::Day;
 use crate::tree::{Changes, Node, NodeId, ROOT, Tree};
+use crate::{Date, Day};
 
 /// The highest node key a [`TreeBuilder`] keeps. Bigger ones, which only damaged files
 /// hold, get new keys, so there is always room for new nodes after a load.
@@ -88,6 +88,7 @@ impl TreeBuilder {
                 live: 1,
                 next_key: 0,
                 changes,
+                run: None,
             },
             parents: vec![None],
             keys: HashMap::new(),
@@ -182,8 +183,15 @@ impl TreeBuilder {
         // max_key is at most MAX_KEY, so this leaves about 2^31 keys for new nodes.
         tree.next_key = max_key + 1;
         for &id in &rekey {
-            slot(&mut tree, id).key = tree.next_key;
+            let key = tree.next_key;
             tree.next_key += 1;
+            let node = slot(&mut tree, id);
+            let old = mem::replace(&mut node.key, key);
+            let dates: Vec<Date> = node.days.iter().map(|d| d.date).collect();
+            for date in dates {
+                let to = Some((id, key));
+                tree.changes.intervals_moved(date, (id, old), to);
+            }
         }
         link(&mut tree, &parents, &keys, &mut report);
         reattach_unreachable(&mut tree, &mut report);
@@ -307,8 +315,11 @@ fn merge_raw(tree: &mut Tree, dup: NodeId, keeper: NodeId) {
     let node = tree.nodes[dup.index()]
         .take()
         .expect("builder slots are all filled");
+    let to = (keeper, slot(tree, keeper).key);
     for day in &node.days {
         tree.changes.day(keeper, day.date);
+        tree.changes
+            .intervals_moved(day.date, (dup, node.key), Some(to));
     }
     for &child in &node.children {
         slot(tree, child).parent = Some(keeper);

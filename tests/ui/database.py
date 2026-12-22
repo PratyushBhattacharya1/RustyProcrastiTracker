@@ -16,6 +16,21 @@ def seconds(db, condition, values=()):
     ).fetchone()[0]
 
 
+def check_intervals(db, path, expected=None):
+    """Intervals must add up to the time of a path, within the slack of the timer."""
+    count, total, recent = db.execute(
+        "SELECT count(*), sum(seconds), min(start_time > datetime('now', 'localtime', '-3 hours')"
+        " AND end_time < datetime('now', 'localtime', '+1 minute'))"
+        " FROM interval_records WHERE path = ?",
+        (path,),
+    ).fetchone()
+    active = seconds(db, "path = ?", (path,))
+    if not count or not recent or not active / 2 <= total <= active * 2:
+        raise SystemExit("The intervals did not match the recorded time")
+    if expected is not None and (count, total) != (1, expected):
+        raise SystemExit("Away time was not one interval of its length")
+
+
 def seed(db):
     with db:
         db.executemany(
@@ -47,6 +62,10 @@ def seed(db):
             db.execute(
                 "INSERT INTO days VALUES (?, ?, 0, 600, 0, 0, 0, 0, 0)",
                 (node, int(day.strftime("%Y%m%d"))),
+            )
+            db.execute(
+                "INSERT INTO intervals VALUES (?, ?, unixepoch(?) + 36000, 600)",
+                (int(day.strftime("%Y%m%d")), node, day.isoformat()),
             )
             if name == "UI fixture this day":
                 db.execute(
@@ -113,15 +132,20 @@ def main():
                 f"{process} - PT UI rewrite {token}", f"{process} - PT UI exclude {token}"
             )):
                 raise SystemExit("A raw or excluded title was recorded")
+            check_intervals(db, f"{process} - PT UI grouped {token}")
         elif action == "away":
             if (seconds(db, "path = ?", ("Away - Commute or Travel",)) != 4900
                     or seconds(db, "path LIKE 'Away - %'") != 4900):
                 raise SystemExit("Saved away time differed from the accepted duration")
+            check_intervals(db, "Away - Commute or Travel", 4900)
         elif action == "export":
             # Verify that the export kept the selected row and its time.
             rows = db.execute("SELECT path, active_seconds FROM day_records").fetchall()
             if rows != [("UI fixture СЕБЕ", 600)]:
                 raise SystemExit("SQLite export did not contain exactly the filtered 600 seconds")
+            rows = db.execute("SELECT path, start_time, end_time FROM interval_records").fetchall()
+            if rows != [("UI fixture СЕБЕ", "2020-01-02 10:00:00", "2020-01-02 10:10:00")]:
+                raise SystemExit("SQLite export did not keep when the filtered time was spent")
             tag = db.execute(
                 "SELECT tags.name FROM day_records JOIN nodes ON nodes.id = day_records.node "
                 "JOIN tags ON tags.id = nodes.tag WHERE day_records.path = ?",
@@ -144,6 +168,11 @@ def main():
                 expected.append((today.isoformat(), 300))
             if actual != expected:
                 raise SystemExit("Date range edit did not preserve the time outside Today")
+            intervals = db.execute(
+                "SELECT count(*) FROM interval_records WHERE path = ?", ("UI fixture this day",)
+            ).fetchone()
+            if intervals != (len(expected) - 1,):
+                raise SystemExit("Date range edit did not treat today's interval like its time")
         elif action == "merge":
             # Distinct dates make opening either file twice fail this check.
             query = (

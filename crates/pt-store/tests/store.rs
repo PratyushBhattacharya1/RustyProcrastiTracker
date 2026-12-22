@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use pt_core::{Database, Date, Day, Rgb, Settings, Tree};
+use pt_core::{Database, Date, Day, Interval, NodeId, Rgb, Settings, Span, Tree};
 use pt_gen::{Preset, generate};
 use pt_legacy::compare::{CompareOptions, compare};
 use pt_legacy::{DayStamp, cull};
@@ -63,6 +63,33 @@ fn reload(path: &Path) -> Database {
 fn assert_same(expected: &pt_legacy::Database, actual: &pt_legacy::Database) {
     let c = compare(expected, actual, CompareOptions::default());
     assert!(c.is_identical(), "{}", c.summary(10));
+}
+
+/// Takes out what schema version 6 added, to fake an older file.
+fn drop_intervals(conn: &rusqlite::Connection) {
+    conn.execute_batch("DROP VIEW interval_records; DROP TABLE intervals;")
+        .unwrap();
+}
+
+fn interval(node: NodeId, day: &str, start: i64, seconds: u32) -> Interval {
+    Interval {
+        node,
+        day: date(day),
+        span: Span { start, seconds },
+    }
+}
+
+/// The intervals of every day, as paths, days, starts and lengths.
+fn intervals(store: &Store, tree: &Tree) -> Vec<(String, String, i64, u32)> {
+    store
+        .intervals(tree, &(Date::MIN..=Date::MAX))
+        .unwrap()
+        .iter()
+        .map(|i| {
+            let path = tree.path(i.node).join("/");
+            (path, i.day.to_string(), i.span.start, i.span.seconds)
+        })
+        .collect()
 }
 
 /// Checks the declared foreign keys hold, though the store doesn't enforce them.
@@ -494,6 +521,7 @@ fn upgrades_version_one_without_losing_tag_assignments() {
     // V1 had no tracking rules table and required fifteen tag slots on read.
     let conn = store.connection();
     conn.execute_batch("DROP TABLE tracking_rules").unwrap();
+    drop_intervals(conn);
     conn.execute("DELETE FROM tags WHERE id = 3", []).unwrap();
     conn.pragma_update(None, "user_version", 1).unwrap();
     drop(store);
@@ -993,6 +1021,7 @@ fn migrates_v2_and_round_trips_tracking_rules() {
     let conn = store.connection();
     conn.execute_batch("DROP TABLE tracking_rules; PRAGMA user_version = 2;")
         .unwrap();
+    drop_intervals(conn);
     drop(store);
 
     let old = read_database(&path).unwrap();
@@ -1051,6 +1080,7 @@ fn migrates_v3_with_rules_and_persists_auto_tags() {
          PRAGMA user_version = 3;",
         )
         .unwrap();
+    drop_intervals(store.connection());
     drop(store);
 
     let old = read_database(&path).unwrap();
@@ -1098,6 +1128,7 @@ fn migrates_v4_with_tag_targets_and_saves_idle_preferences() {
          PRAGMA user_version = 4;",
         )
         .unwrap();
+    drop_intervals(store.connection());
     drop(store);
 
     let mut store = Store::open(&path).unwrap();
@@ -1139,4 +1170,445 @@ fn report_export_publishes_only_complete_files_and_respects_overwrite() {
     assert!(data.contains("active_seconds"));
     assert_eq!(data.lines().count(), 1);
     assert_eq!(std::fs::read_dir(dir.path("")).unwrap().count(), 1);
+}
+
+#[test]
+fn a_milestone_1_database_upgrades_in_place_and_leaves_a_copy() {
+    let dir = TempDir::new("milestone-1");
+    let path = dir.path(DB_FILE);
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(include_str!("data/milestone-1.sql"))
+        .unwrap();
+    drop(old);
+    let rows = |conn: &rusqlite::Connection, table: &str| -> Vec<Vec<rusqlite::types::Value>> {
+        let mut stmt = conn
+            .prepare(&format!("SELECT * FROM {table} ORDER BY 1, 2"))
+            .unwrap();
+        let columns = stmt.column_count();
+        stmt.query_map([], |r| (0..columns).map(|i| r.get(i)).collect())
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let version = |conn: &rusqlite::Connection| -> i64 {
+        conn.pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap()
+    };
+
+    let opened = open_or_import(&dir.0).unwrap();
+    assert!(matches!(opened.origin, Origin::Opened(report) if report.is_clean()));
+    assert!(opened.db.settings.record_intervals);
+    assert_eq!(opened.db.tree.shape().nodes, 37);
+    assert!(intervals(&opened.store, &opened.db.tree).is_empty());
+    assert_consistent(&opened.store);
+    let new = opened.store.connection();
+    assert_eq!(version(new), schema::SCHEMA_VERSION);
+
+    let copy = dir.path("db_BEFORE_UPGRADE_1.sqlite");
+    let old = rusqlite::Connection::open(&copy).unwrap();
+    assert_eq!(version(&old), 1);
+    for table in ["nodes", "days", "tags"] {
+        let kept = rows(&old, table);
+        assert!(!kept.is_empty());
+        assert_eq!(kept, rows(new, table), "{table}");
+    }
+    drop((old, opened));
+
+    // An upgraded file needs no other copy, and another old one doesn't replace this one.
+    let files = || std::fs::read_dir(&dir.0).unwrap().count();
+    let before = files();
+    drop(open_or_import(&dir.0).unwrap());
+    assert_eq!(files(), before);
+    std::fs::copy(&copy, &path).unwrap();
+    drop(open_or_import(&dir.0).unwrap());
+    assert!(dir.path("db_BEFORE_UPGRADE_1_2.sqlite").exists());
+}
+
+#[test]
+fn an_upgrade_that_cannot_keep_a_copy_leaves_the_database_alone() {
+    let dir = TempDir::new("no-copy");
+    let path = dir.path(DB_FILE);
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(include_str!("data/milestone-1.sql"))
+        .unwrap();
+    // A folder where the copy is written first.
+    std::fs::create_dir_all(dir.path("db_BEFORE_UPGRADE_1.sqlite.tmp/x")).unwrap();
+    let error = Store::open(&path).err().unwrap();
+    assert!(matches!(error, Error::KeepingOld(_)), "{error}");
+    assert!(!error.is_damage());
+    let version: i64 = old
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+}
+
+#[test]
+fn intervals_persist_and_follow_edits() {
+    let dir = TempDir::new("intervals");
+    let path = dir.path(DB_FILE);
+    let mut db = Database::default();
+    let [a, b, c] = ["a", "b", "c"].map(|name| db.tree.insert_path(&[name]));
+    let (monday, tuesday) = ("2026-12-21", "2026-12-22");
+    for id in [a, b, c] {
+        for day in [monday, tuesday] {
+            db.tree.add_day(id, sample(day, 500));
+            db.tree.add_interval(interval(id, day, 1000, 500));
+        }
+    }
+    let mut store = Store::create(&path, &mut db).unwrap();
+    assert!(db.tree.changes().is_empty());
+
+    // A sample makes the interval longer, after a save as well as before.
+    db.tree.extend_interval(a, date(tuesday), 2000, 5);
+    assert_eq!(store.save(&mut db).unwrap().intervals_written, 1);
+    db.tree.extend_interval(a, date(tuesday), 2005, 5);
+    // Edits show before they are saved, and read the same afterwards.
+    db.tree.remove_day(b, date(monday)).unwrap();
+    db.tree.merge_into(b, a).unwrap();
+    db.tree.remove(c);
+    let row = |day: &str, start, seconds| ("a".to_string(), day.to_string(), start, seconds);
+    let expected = [
+        row(monday, 1000, 500),
+        row(tuesday, 1000, 500),
+        row(tuesday, 2000, 10),
+    ];
+    assert_eq!(intervals(&store, &db.tree), expected);
+    store.save(&mut db).unwrap();
+    assert_eq!(intervals(&store, &db.tree), expected);
+    assert_consistent(&store);
+    let only_monday = store
+        .intervals(&db.tree, &(date(monday)..=date(monday)))
+        .unwrap();
+    assert_eq!(only_monday, [interval(a, monday, 1000, 500)]);
+    drop(store);
+
+    let mut store = Store::open(&path).unwrap();
+    let (db, _) = store.load().unwrap();
+    assert_eq!(intervals(&store, &db.tree), expected);
+    let readable: (String, String, String) = store
+        .connection()
+        .query_row(
+            "SELECT path, start_time, end_time FROM interval_records ORDER BY start_time DESC",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|e| e.to_string())
+        .unwrap();
+    assert_eq!(readable.0, "a");
+    assert_eq!(readable.1, "1970-01-01 00:33:20");
+    assert_eq!(readable.2, "1970-01-01 00:33:30");
+}
+
+#[test]
+fn intervals_come_along_when_databases_merge_and_export() {
+    let dir = TempDir::new("interval-merge");
+    let mut other = Database::default();
+    let x = other.tree.insert_path(&["app", "x"]);
+    let short = other.tree.insert_path(&["app", "short"]);
+    other.tree.add_day(x, sample("2026-12-20", 500));
+    other.tree.add_interval(interval(x, "2026-12-20", 100, 500));
+    other.tree.add_day(short, sample("2026-12-20", 5));
+    other
+        .tree
+        .add_interval(interval(short, "2026-12-20", 600, 5));
+    let theirs = dir.path("theirs.sqlite");
+    drop(Store::create(&theirs, &mut other).unwrap());
+
+    let mut db = Database::default();
+    let mut store = Store::create(&dir.path(DB_FILE), &mut db).unwrap();
+    let mut read = read_database(&theirs).unwrap();
+    read.tree.cull(60);
+    db.merge_in(&read);
+    store.save(&mut db).unwrap();
+    let row =
+        |path: &str, start, seconds| (path.to_string(), "2026-12-20".to_string(), start, seconds);
+    let expected = [row("app/x", 100, 500), row("app", 600, 5)];
+    assert_eq!(intervals(&store, &db.tree), expected);
+    assert_consistent(&store);
+
+    // Exporting a database read from a file writes its intervals; `.PT` can't hold them.
+    let copy = dir.path("copy.sqlite");
+    let mut read = read_database(&dir.path(DB_FILE)).unwrap();
+    assert!(export_database(&copy, &mut read).unwrap().is_none());
+    let again = read_database(&copy).unwrap();
+    assert_eq!(again.tree.changes().intervals().count(), 2);
+    let mut read = read_database(&copy).unwrap();
+    let report = export_database(&dir.path("copy.PT"), &mut read).unwrap();
+    assert_eq!(report.unwrap().skipped_intervals, 2);
+}
+
+/// A file as milestone 1 left it, with enough day records for a few pages of them.
+fn old_database(path: &Path) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch(include_str!("data/milestone-1.sql"))
+        .unwrap();
+    conn.execute_batch(
+        "WITH RECURSIVE n (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999)
+         INSERT INTO days SELECT 2, 30000101 + i, 0, 600, 0, 0, 0, 0, 0 FROM n",
+    )
+    .unwrap();
+}
+
+fn file_names(dir: &TempDir) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_damaged_older_database_still_counts_as_damaged() {
+    let dir = TempDir::new("damaged-old");
+    let path = dir.path(DB_FILE);
+    old_database(&path);
+    // Garbage in the middle: the start of the file still says what it is.
+    let mut bytes = std::fs::read(&path).unwrap();
+    let middle = bytes.len() / 2 / 4096 * 4096;
+    bytes[middle..middle + 3 * 4096].fill(0xff);
+    std::fs::write(&path, &bytes).unwrap();
+
+    // So the app offers to restore a backup, and no half a copy takes up space.
+    let error = open_or_import(&dir.0).err().unwrap();
+    assert!(error.is_damage(), "{error}");
+    assert_eq!(file_names(&dir), [DB_FILE]);
+    assert!(std::fs::read(&path).unwrap() == bytes);
+}
+
+#[test]
+fn an_older_database_is_copied_with_its_log_once_it_can_be_upgraded() {
+    let dir = TempDir::new("locked-old");
+    let path = dir.path(DB_FILE);
+    old_database(&path);
+    // Another program is in the middle of a change, after one that is only in the log.
+    let blocker = rusqlite::Connection::open(&path).unwrap();
+    blocker
+        .execute_batch(
+            "PRAGMA journal_mode = WAL;
+             INSERT INTO nodes VALUES (9999, 1, 'in the log', 0, 0);
+             BEGIN IMMEDIATE;",
+        )
+        .unwrap();
+    let error = Store::open(&path).err().unwrap();
+    assert!(!error.is_damage(), "{error}");
+    let copy = dir.path("db_BEFORE_UPGRADE_1.sqlite");
+    assert!(!copy.exists(), "each try would leave another copy");
+
+    blocker.execute_batch("ROLLBACK").unwrap();
+    drop(Store::open(&path).unwrap());
+    let name: String = rusqlite::Connection::open(&copy)
+        .unwrap()
+        .query_row("SELECT name FROM nodes WHERE id = 9999", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(name, "in the log");
+}
+
+#[test]
+fn a_read_only_older_database_is_not_copied() {
+    let dir = TempDir::new("read-only-old");
+    let path = dir.path(DB_FILE);
+    old_database(&path);
+    let writable = std::fs::metadata(&path).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&path, read_only).unwrap();
+    let error = Store::open(&path).err();
+    std::fs::set_permissions(&path, writable).unwrap();
+    assert!(!error.unwrap().is_damage());
+    assert_eq!(file_names(&dir), [DB_FILE]);
+}
+
+/// A small generator of random numbers, the same on every run.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) as usize % n
+    }
+}
+
+/// The path of a random node.
+fn random_path(random: &mut Random, tree: &Tree) -> Vec<String> {
+    let nodes: Vec<_> = tree.descendants(tree.root()).collect();
+    let id = nodes[random.below(nodes.len())];
+    tree.path(id).into_iter().map(String::from).collect()
+}
+
+/// The same edits on a tree that is saved now and then, or loaded again, and on one that
+/// never is, which holds every interval itself.
+#[test]
+fn intervals_are_the_same_whenever_they_are_saved() {
+    const DAYS: [&str; 3] = ["2026-12-20", "2026-12-21", "2026-12-22"];
+    const NAMES: [&str; 3] = ["a", "b", "c"];
+    for seed in 1..=12u64 {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let dir = TempDir::new("random-intervals");
+        let path = dir.path(DB_FILE);
+        let mut db = Database::default();
+        let mut store = Store::create(&path, &mut db).unwrap();
+        let mut model = Tree::new();
+        let mut clock = 1_000;
+        for step in 0..120 {
+            let day = DAYS[random.below(DAYS.len())];
+            let at = random_path(&mut random, &model);
+            let to = random_path(&mut random, &model);
+            let trees = [&mut db.tree, &mut model];
+            let action = random.below(20);
+            match action {
+                0..=8 => {
+                    let names: Vec<_> = (0..=random.below(3))
+                        .map(|_| NAMES[random.below(NAMES.len())])
+                        .collect();
+                    clock += [5, 5, 5, 4, 60][random.below(5)];
+                    for tree in trees {
+                        let id = tree.insert_path(&names);
+                        tree.add_day(id, sample(day, 5));
+                        if action == 8 {
+                            tree.add_interval(interval(id, day, clock - 2, 5));
+                        } else {
+                            tree.extend_interval(id, date(day), clock, 5);
+                        }
+                    }
+                }
+                9 => {
+                    for tree in trees {
+                        tree.remove_day(tree.find_path(&at).unwrap(), date(day));
+                    }
+                }
+                10 => {
+                    for tree in trees {
+                        tree.remove(tree.find_path(&at).unwrap());
+                    }
+                }
+                11..=13 => {
+                    for tree in trees {
+                        let (from, to) = (tree.find_path(&at), tree.find_path(&to));
+                        let _ = tree.merge_into(from.unwrap(), to.unwrap());
+                    }
+                }
+                14 => {
+                    let threshold = 5 * random.below(4) as u32;
+                    for tree in trees {
+                        tree.cull(threshold);
+                    }
+                }
+                15 => {
+                    clock += 100;
+                    let mut other = Tree::new();
+                    let id = other.insert_path(&[NAMES[random.below(NAMES.len())], "d"]);
+                    other.add_day(id, sample(day, 5));
+                    other.add_interval(interval(id, day, clock, 5));
+                    clock += 100;
+                    for tree in trees {
+                        tree.merge_tree(&other);
+                    }
+                }
+                16 => db.tree.mark_everything_changed(),
+                17 | 18 => {
+                    store.save(&mut db).unwrap();
+                }
+                _ => {
+                    store.save(&mut db).unwrap();
+                    drop(store);
+                    store = Store::open(&path).unwrap();
+                    let (loaded, report) = store.load().unwrap();
+                    assert!(report.is_clean(), "{report:?}");
+                    db = loaded;
+                    model.end_interval();
+                }
+            }
+            assert_eq!(db.tree.shape(), model.shape(), "seed {seed}, step {step}");
+            let mut actual = intervals(&store, &db.tree);
+            let mut expected: Vec<_> = model
+                .changes()
+                .intervals()
+                .map(|i| {
+                    assert!(model.node(i.node).day(i.day).is_some());
+                    let path = model.path(i.node).join("/");
+                    (path, i.day.to_string(), i.span.start, i.span.seconds)
+                })
+                .collect();
+            actual.sort();
+            expected.sort();
+            assert_eq!(actual, expected, "seed {seed}, step {step}, {action}");
+        }
+        store.save(&mut db).unwrap();
+        assert_consistent(&store);
+    }
+}
+
+#[test]
+fn intervals_follow_the_repairs_of_a_load() {
+    let dir = TempDir::new("interval-repairs");
+    let path = dir.path(DB_FILE);
+    let mut db = Database::default();
+    drop(Store::create(&path, &mut db).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    // "app" is there twice, once with a key too big to keep; "gone" has no record.
+    let big = i64::from(pt_core::MAX_KEY) + 5;
+    conn.execute_batch(&format!(
+        "INSERT INTO nodes VALUES (2, 1, 'app', 0, 0), (3, 1, 'app', 0, 0),
+             ({big}, 1, 'big', 0, 0), (4, 1, 'gone', 0, 0);
+         INSERT INTO days VALUES (2, 20261220, 0, 600, 0, 0, 0, 0, 0),
+             (3, 20261220, 0, 600, 0, 0, 0, 0, 0), ({big}, 20261220, 0, 600, 0, 0, 0, 0, 0);
+         INSERT INTO intervals VALUES (20261220, 2, 100, 600), (20261220, 3, 700, 600),
+             (20261220, {big}, 1300, 600), (20261220, 4, 1900, 600);"
+    ))
+    .unwrap();
+    drop(conn);
+
+    let row = |path: &str, start| (path.to_string(), "2026-12-20".to_string(), start, 600);
+    let expected = [row("app", 100), row("app", 700), row("big", 1300)];
+    let read = read_database(&path).unwrap();
+    // Merged in, the stray interval would outlive its node and break the next save.
+    let mut merged = Database::default();
+    let mut other = Store::create(&dir.path("merged.sqlite"), &mut merged).unwrap();
+    merged.merge_in(&read);
+    let gone = merged.tree.find_path(&["gone"]).unwrap();
+    assert!(merged.tree.remove(gone));
+    assert_eq!(other.save(&mut merged).unwrap().intervals_written, 3);
+    assert_eq!(intervals(&other, &merged.tree), expected);
+
+    let mut store = Store::open(&path).unwrap();
+    let (mut db, _) = store.load().unwrap();
+    assert_eq!(intervals(&store, &db.tree), expected);
+    store.save(&mut db).unwrap();
+    assert_eq!(intervals(&store, &db.tree), expected);
+    assert_eq!(intervals(&store, &reload(&path).tree), expected);
+}
+
+#[test]
+fn pt_db_export_reports_intervals_and_leaves_its_input_alone() {
+    let dir = TempDir::new("pt-db-export");
+    let path = dir.path(DB_FILE);
+    let mut db = Database::default();
+    let id = db.tree.insert_path(&["app"]);
+    db.tree.add_day(id, sample("2026-12-20", 600));
+    db.tree.add_interval(interval(id, "2026-12-20", 100, 600));
+    let store = Store::create(&path, &mut db).unwrap();
+    drop(store);
+    let export = |to: &str| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_pt-db"))
+            .arg("export")
+            .args([&path, &dir.path(to)])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(export("new.PT").contains(", 1 intervals"));
+
+    // Reading an older database for its data doesn't upgrade it.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    drop_intervals(&conn);
+    conn.pragma_update(None, "user_version", 5).unwrap();
+    drop(conn);
+    let before = std::fs::read(&path).unwrap();
+    export("old.PT");
+    assert!(std::fs::read(&path).unwrap() == before);
+    assert_eq!(file_names(&dir), [DB_FILE, "new.PT", "old.PT"]);
 }

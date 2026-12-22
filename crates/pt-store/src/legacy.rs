@@ -143,6 +143,7 @@ fn settings_from_legacy(legacy: &pt_legacy::Database, report: &mut ImportReport)
         fullscreen_counts_as_input: p(pref::FOREGROUND_FULLSCREEN) != 0,
         capture_counts_as_input: false,
         discard_idle_tail: false,
+        record_intervals: true,
         away_auto_minutes: p(pref::AWAY_AUTO),
         day_start_hour: p(pref::DAY_START),
         // The file stores seconds; the C++ app keeps (and shows) whole minutes.
@@ -195,12 +196,15 @@ pub struct ExportReport {
     pub skipped_rules: usize,
     /// Tag names longer than the format's 31 bytes, cut short.
     pub shortened_tag_names: usize,
+    /// Intervals among the tree's unsaved changes; the format only has daily totals.
+    pub skipped_intervals: usize,
 }
 
 /// Converts to a version 14 `.PT` database the C++ app can load.
 pub fn export_legacy(db: &Database) -> (pt_legacy::Database, ExportReport) {
     let mut report = ExportReport {
         skipped_rules: db.settings.rules.len(),
+        skipped_intervals: db.tree.changes().intervals().count(),
         ..ExportReport::default()
     };
     let s = &db.settings;

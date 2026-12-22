@@ -11,8 +11,8 @@
 //! starts empty. [`backup`] keeps a copy of the database for each day the app runs, and
 //! restores one. [`files`] reads other databases to merge in and writes exports.
 //!
-//! The schema is in [`schema`]. Besides the tables the app reads, it has two views for
-//! querying by hand: `node_paths` and `day_records`.
+//! The schema is in [`schema`]. Besides the tables the app reads, it has three views for
+//! querying by hand: `node_paths`, `day_records` and `interval_records`.
 
 pub mod backup;
 pub mod files;
@@ -21,16 +21,20 @@ pub mod schema;
 
 use std::fmt;
 use std::fs;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pt_core::rules::{Field, Rule, TagMatch};
-use pt_core::{BuildReport, CullStats, Database, Date, Day, Rgb, Settings, Tag, Tree, TreeBuilder};
+use pt_core::{
+    BuildReport, CullStats, Database, Date, Day, Interval, Rgb, Settings, Span, Tag, Tree,
+    TreeBuilder,
+};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 
-pub use files::{export_database, export_report, read_database};
+pub use files::{export_database, export_report, is_legacy_name, read_database};
 pub use legacy::{ExportReport, ImportReport, export_legacy, import_legacy};
 
 /// The database file the app keeps in its data folder.
@@ -58,6 +62,8 @@ pub enum Error {
     /// may hold the latest changes, and a new database next to it would make SQLite
     /// delete or replay it, so nothing is created until it is moved away.
     OrphanedLog(PathBuf),
+    /// The database is of an older version, and copying it before the upgrade failed.
+    KeepingOld(Box<Error>),
 }
 
 impl fmt::Display for Error {
@@ -80,6 +86,11 @@ impl fmt::Display for Error {
                 "{} is there without the database it belongs to",
                 p.display()
             ),
+            Error::KeepingOld(e) => write!(
+                f,
+                "this version has to upgrade the database, but couldn't keep a copy of the \
+                 old one first: {e}"
+            ),
         }
     }
 }
@@ -94,6 +105,8 @@ impl Error {
                 e.sqlite_error_code(),
                 Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
             ),
+            // The copy reads the whole file, so it is what finds the damage in an old one.
+            Error::KeepingOld(e) => e.is_damage(),
             _ => false,
         }
     }
@@ -105,6 +118,7 @@ impl std::error::Error for Error {
             Error::Sqlite(e) => Some(e),
             Error::Io(e) => Some(e),
             Error::Legacy(e) => Some(e),
+            Error::KeepingOld(e) => Some(e),
             _ => None,
         }
     }
@@ -159,6 +173,7 @@ pub struct SaveStats {
     pub nodes_deleted: usize,
     pub days_written: usize,
     pub days_deleted: usize,
+    pub intervals_written: usize,
     pub settings_written: bool,
 }
 
@@ -172,6 +187,10 @@ pub struct Store {
 
 impl Store {
     /// Opens a database file, creating an empty one if there is none.
+    ///
+    /// One that an earlier version of this crate wrote is upgraded in place, which that
+    /// version can't open afterwards. A copy of it as it was stays beside it, named after
+    /// its version: `db_BEFORE_UPGRADE_1.sqlite` for version 1 of `db.sqlite`.
     pub fn open(path: &Path) -> Result<Store, Error> {
         // NO_MUTEX: a rusqlite connection is only ever used by one thread at a time, so
         // SQLite's per-call locking would only cost time (it doubles load times).
@@ -182,6 +201,10 @@ impl Store {
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(Duration::from_secs(5))?;
+        if let Some(version) = schema::outdated(&conn)? {
+            backup::keep_old_version(&conn, path, version)
+                .map_err(|e| Error::KeepingOld(Box::new(e)))?;
+        }
         schema::init(&conn)?;
         // WAL: saves don't block readers, and a crash mid-save rolls back cleanly.
         // NORMAL sync is safe with WAL; at worst a power cut loses the last save.
@@ -218,6 +241,7 @@ impl Store {
             let tx = conn.transaction()?;
             let mut stats = SaveStats::default();
             write_everything(&tx, &db.tree, &mut stats)?;
+            write_intervals(&tx, &db.tree, true, &mut stats)?;
             write_settings(&tx, &db.settings)?;
             tx.execute(
                 "INSERT INTO meta (key, value) VALUES ('created_by', ?1)",
@@ -287,6 +311,7 @@ impl Store {
         } else {
             write_changes(&tx, &db.tree, &mut stats)?;
         }
+        write_intervals(&tx, &db.tree, changes.everything(), &mut stats)?;
         if settings_changed {
             write_settings(&tx, &db.settings)?;
             stats.settings_written = true;
@@ -309,11 +334,19 @@ impl Store {
         if path.exists() {
             return Err(Error::Exists(path.to_owned()));
         }
-        let target = path
-            .to_str()
-            .ok_or_else(|| Error::Io(std::io::Error::other("backup path isn't valid Unicode")))?;
-        self.conn.execute("VACUUM INTO ?1", [target])?;
-        Ok(())
+        backup::copy_database(&self.conn, path)
+    }
+
+    /// When time was spent on `days`: the saved intervals and `tree`'s unsaved ones, as
+    /// the tree's edits have left them, in order of their start. `tree` must be the one
+    /// this store saves.
+    pub fn intervals(
+        &self,
+        tree: &Tree,
+        days: &RangeInclusive<Date>,
+    ) -> Result<Vec<Interval>, Error> {
+        let saved = read_intervals(&self.conn, days)?;
+        Ok(tree.changes().current_intervals(tree, saved, days))
     }
 
     /// Records where the file came from, for anyone reading it later.
@@ -557,6 +590,31 @@ fn read_days(conn: &Connection, (first, last): (i64, i64)) -> Result<DayRows, Er
     Ok(out)
 }
 
+/// The intervals of `days` by node key. Rows that make no sense are left out.
+fn read_intervals(
+    conn: &Connection,
+    days: &RangeInclusive<Date>,
+) -> Result<Vec<(u32, Date, Span)>, Error> {
+    let mut stmt = conn
+        .prepare("SELECT day, node, start, seconds FROM intervals WHERE day BETWEEN ?1 AND ?2")?;
+    let mut rows = stmt.query([days.start().to_yyyymmdd(), days.end().to_yyyymmdd()])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let day = u32::try_from(r.get::<_, i64>(0)?)
+            .ok()
+            .and_then(Date::from_yyyymmdd);
+        let (Some(day), Ok(key)) = (day, u32::try_from(r.get::<_, i64>(1)?)) else {
+            continue;
+        };
+        let span = Span {
+            start: r.get(2)?,
+            seconds: clamp_u32(r.get(3)?),
+        };
+        out.push((key, day, span));
+    }
+    Ok(out)
+}
+
 fn load_settings(conn: &Connection) -> Result<(Settings, Vec<usize>, bool), Error> {
     let mut settings = Settings::default();
     let mut found = 0;
@@ -712,6 +770,54 @@ fn write_day(stmt: &mut rusqlite::CachedStatement<'_>, key: u32, d: &Day) -> rus
         d.right_clicks,
         d.scroll_wheel,
     ])?;
+    Ok(())
+}
+
+/// Brings the intervals up to date: first what happened to the saved ones, then those
+/// that are new or longer. `replaced` says that the nodes were just written anew, which
+/// can leave intervals without theirs.
+fn write_intervals(
+    tx: &Transaction<'_>,
+    tree: &Tree,
+    replaced: bool,
+    stats: &mut SaveStats,
+) -> rusqlite::Result<()> {
+    let changes = tree.changes();
+    {
+        // Two nodes can only have intervals with the same start if the clock went back;
+        // then the one that moves replaces the other.
+        let mut moved = tx.prepare_cached(
+            "UPDATE OR REPLACE intervals SET node = ?3 WHERE day = ?1 AND node = ?2",
+        )?;
+        let mut deleted =
+            tx.prepare_cached("DELETE FROM intervals WHERE day = ?1 AND node = ?2")?;
+        for edit in changes.interval_edits() {
+            let day = edit.day.to_yyyymmdd();
+            match edit.to {
+                Some(to) => moved.execute(params![day, edit.node, to])?,
+                None => deleted.execute(params![day, edit.node])?,
+            };
+        }
+    }
+    if replaced {
+        tx.execute(
+            "DELETE FROM intervals WHERE node NOT IN (SELECT id FROM nodes)",
+            [],
+        )?;
+    }
+    let mut stmt = tx.prepare_cached(
+        "INSERT INTO intervals (day, node, start, seconds) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (day, node, start) DO UPDATE SET seconds = excluded.seconds",
+    )?;
+    for Interval { node, day, span } in changes.intervals() {
+        stmt.execute(params![
+            day.to_yyyymmdd(),
+            tree.node(node).key(),
+            span.start,
+            span.seconds
+        ])?;
+        stats.intervals_written += 1;
+    }
     Ok(())
 }
 

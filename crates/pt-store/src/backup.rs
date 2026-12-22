@@ -11,6 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use pt_core::Date;
+use rusqlite::Connection;
 
 use crate::{DB_FILE, Error, Store};
 
@@ -38,10 +39,7 @@ fn backup_date(file_name: &str) -> Option<Date> {
 /// day. The old one stays until the new one is complete. Returns its path.
 pub fn write_daily_backup(store: &Store, dir: &Path, date: Date) -> Result<PathBuf, Error> {
     let path = daily_backup_path(dir, date);
-    let tmp = path.with_extension("sqlite.tmp");
-    remove_if_present(&tmp)?;
-    store.backup_to(&tmp)?;
-    fs::rename(&tmp, &path)?;
+    write_copy(store.connection(), &path)?;
     Ok(path)
 }
 
@@ -59,6 +57,44 @@ pub fn latest_backup(dir: &Path) -> io::Result<Option<(Date, PathBuf)>> {
         }
     }
     Ok(latest)
+}
+
+/// Copies the database `conn` has open at `path`, of schema `version`, to a free name
+/// beside it before it is upgraded.
+pub(crate) fn keep_old_version(conn: &Connection, path: &Path, version: i64) -> Result<(), Error> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let copy = (1..)
+        .map(|n| match n {
+            1 => format!("{stem}_BEFORE_UPGRADE_{version}{SUFFIX}"),
+            n => format!("{stem}_BEFORE_UPGRADE_{version}_{n}{SUFFIX}"),
+        })
+        .map(|name| path.with_file_name(name))
+        .find(|p| !p.exists())
+        .expect("some name is free");
+    write_copy(conn, &copy)
+}
+
+/// Writes a consistent copy of the database `conn` has open to `path`, replacing what is
+/// there. Only a complete copy gets that name. What there is of a failed one is deleted,
+/// since the disk may be full.
+fn write_copy(conn: &Connection, path: &Path) -> Result<(), Error> {
+    let tmp = path.with_extension("sqlite.tmp");
+    remove_if_present(&tmp)?;
+    let result = copy_database(conn, &tmp).and_then(|()| Ok(fs::rename(&tmp, path)?));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Writes a consistent copy of the database `conn` has open to `path`, which must not
+/// exist yet.
+pub(crate) fn copy_database(conn: &Connection, path: &Path) -> Result<(), Error> {
+    let target = path
+        .to_str()
+        .ok_or_else(|| io::Error::other("backup path isn't valid Unicode"))?;
+    conn.execute("VACUUM INTO ?1", [target])?;
+    Ok(())
 }
 
 /// Puts a copy of `backup` in place of the database in `dir`. The database that was

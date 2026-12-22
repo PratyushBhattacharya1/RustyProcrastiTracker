@@ -6,7 +6,7 @@ mod reports;
 use std::path::Path;
 use std::process::ExitCode;
 
-use pt_store::{Store, export_legacy, import_legacy};
+use pt_store::{Store, export_legacy, import_legacy, read_database};
 
 const USAGE: &str = "\
 pt-db: inspects, converts and benchmarks ProcrastiTracker databases.
@@ -106,11 +106,13 @@ fn export(args: &[String]) -> Result<(), String> {
     pt_legacy::write_file(&legacy, output).map_err(|e| format!("{}: {e}", output.display()))?;
     if report != Default::default() {
         println!(
-            "export losses: {} days, {} tags, {} shortened tag names, {} tracking rules",
+            "export losses: {} days, {} tags, {} shortened tag names, {} tracking rules, \
+             {} intervals",
             report.skipped_days,
             report.skipped_tags.len(),
             report.shortened_tag_names,
-            report.skipped_rules
+            report.skipped_rules,
+            report.skipped_intervals
         );
     }
     print_shape(output, &db.tree.shape());
@@ -167,15 +169,9 @@ fn check(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Reads a database with its intervals, without changing or upgrading the file.
 fn load(path: &Path) -> Result<pt_core::Database, String> {
-    if !path.exists() {
-        return Err(format!("{} doesn't exist", path.display()));
-    }
-    let mut store = Store::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let (db, _) = store
-        .load()
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(db)
+    read_database(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn is_sqlite(path: &Path) -> Result<bool, String> {
