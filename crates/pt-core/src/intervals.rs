@@ -80,7 +80,8 @@ impl Changes {
 
     /// The intervals of `days` as they are now: the saved ones, given by node key, with
     /// the edits and additions storage doesn't have yet. In order of their start. Saved
-    /// ones whose node isn't in `tree` are left out.
+    /// ones without a day record in `tree`, which only a damaged or hand-edited file has,
+    /// are left out: no edit of a day record would reach them.
     pub fn current_intervals(
         &self,
         tree: &Tree,
@@ -102,7 +103,11 @@ impl Changes {
         let nodes: HashMap<u32, NodeId> = tree.ids().map(|id| (tree.node(id).key(), id)).collect();
         let mut current: BTreeMap<(Date, NodeId), Vec<Span>> = by_key
             .into_iter()
-            .filter_map(|((day, key), spans)| Some(((day, *nodes.get(&key)?), spans)))
+            .filter_map(|((day, key), spans)| {
+                let id = *nodes.get(&key)?;
+                tree.node(id).day(day)?;
+                Some(((day, id), spans))
+            })
             .collect();
         for unsaved in self.intervals().filter(|i| days.contains(&i.day)) {
             let spans = current.entry((unsaved.day, unsaved.node)).or_default();
@@ -148,6 +153,7 @@ impl Changes {
 
 impl Tree {
     /// Adds an interval that is complete, such as time away or one from another database.
+    /// Its node must have a record for its day.
     pub fn add_interval(&mut self, interval: Interval) {
         self.changes.interval(interval);
     }

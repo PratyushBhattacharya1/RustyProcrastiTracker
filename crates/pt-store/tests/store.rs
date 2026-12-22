@@ -1419,6 +1419,168 @@ fn a_read_only_older_database_is_not_copied() {
     assert_eq!(file_names(&dir), [DB_FILE]);
 }
 
+/// A small generator of random numbers, the same on every run.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) as usize % n
+    }
+}
+
+/// The path of a random node.
+fn random_path(random: &mut Random, tree: &Tree) -> Vec<String> {
+    let nodes: Vec<_> = tree.descendants(tree.root()).collect();
+    let id = nodes[random.below(nodes.len())];
+    tree.path(id).into_iter().map(String::from).collect()
+}
+
+/// The same edits on a tree that is saved now and then, or loaded again, and on one that
+/// never is, which holds every interval itself.
+#[test]
+fn intervals_are_the_same_whenever_they_are_saved() {
+    const DAYS: [&str; 3] = ["2026-12-20", "2026-12-21", "2026-12-22"];
+    const NAMES: [&str; 3] = ["a", "b", "c"];
+    for seed in 1..=12u64 {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let dir = TempDir::new("random-intervals");
+        let path = dir.path(DB_FILE);
+        let mut db = Database::default();
+        let mut store = Store::create(&path, &mut db).unwrap();
+        let mut model = Tree::new();
+        let mut clock = 1_000;
+        for step in 0..120 {
+            let day = DAYS[random.below(DAYS.len())];
+            let at = random_path(&mut random, &model);
+            let to = random_path(&mut random, &model);
+            let trees = [&mut db.tree, &mut model];
+            let action = random.below(20);
+            match action {
+                0..=8 => {
+                    let names: Vec<_> = (0..=random.below(3))
+                        .map(|_| NAMES[random.below(NAMES.len())])
+                        .collect();
+                    clock += [5, 5, 5, 4, 60][random.below(5)];
+                    for tree in trees {
+                        let id = tree.insert_path(&names);
+                        tree.add_day(id, sample(day, 5));
+                        if action == 8 {
+                            tree.add_interval(interval(id, day, clock - 2, 5));
+                        } else {
+                            tree.extend_interval(id, date(day), clock, 5);
+                        }
+                    }
+                }
+                9 => {
+                    for tree in trees {
+                        tree.remove_day(tree.find_path(&at).unwrap(), date(day));
+                    }
+                }
+                10 => {
+                    for tree in trees {
+                        tree.remove(tree.find_path(&at).unwrap());
+                    }
+                }
+                11..=13 => {
+                    for tree in trees {
+                        let (from, to) = (tree.find_path(&at), tree.find_path(&to));
+                        let _ = tree.merge_into(from.unwrap(), to.unwrap());
+                    }
+                }
+                14 => {
+                    let threshold = 5 * random.below(4) as u32;
+                    for tree in trees {
+                        tree.cull(threshold);
+                    }
+                }
+                15 => {
+                    clock += 100;
+                    let mut other = Tree::new();
+                    let id = other.insert_path(&[NAMES[random.below(NAMES.len())], "d"]);
+                    other.add_day(id, sample(day, 5));
+                    other.add_interval(interval(id, day, clock, 5));
+                    clock += 100;
+                    for tree in trees {
+                        tree.merge_tree(&other);
+                    }
+                }
+                16 => db.tree.mark_everything_changed(),
+                17 | 18 => {
+                    store.save(&mut db).unwrap();
+                }
+                _ => {
+                    store.save(&mut db).unwrap();
+                    drop(store);
+                    store = Store::open(&path).unwrap();
+                    let (loaded, report) = store.load().unwrap();
+                    assert!(report.is_clean(), "{report:?}");
+                    db = loaded;
+                    model.end_interval();
+                }
+            }
+            assert_eq!(db.tree.shape(), model.shape(), "seed {seed}, step {step}");
+            let mut actual = intervals(&store, &db.tree);
+            let mut expected: Vec<_> = model
+                .changes()
+                .intervals()
+                .map(|i| {
+                    assert!(model.node(i.node).day(i.day).is_some());
+                    let path = model.path(i.node).join("/");
+                    (path, i.day.to_string(), i.span.start, i.span.seconds)
+                })
+                .collect();
+            actual.sort();
+            expected.sort();
+            assert_eq!(actual, expected, "seed {seed}, step {step}, {action}");
+        }
+        store.save(&mut db).unwrap();
+        assert_consistent(&store);
+    }
+}
+
+#[test]
+fn intervals_follow_the_repairs_of_a_load() {
+    let dir = TempDir::new("interval-repairs");
+    let path = dir.path(DB_FILE);
+    let mut db = Database::default();
+    drop(Store::create(&path, &mut db).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    // "app" is there twice, once with a key too big to keep; "gone" has no record.
+    let big = i64::from(pt_core::MAX_KEY) + 5;
+    conn.execute_batch(&format!(
+        "INSERT INTO nodes VALUES (2, 1, 'app', 0, 0), (3, 1, 'app', 0, 0),
+             ({big}, 1, 'big', 0, 0), (4, 1, 'gone', 0, 0);
+         INSERT INTO days VALUES (2, 20261220, 0, 600, 0, 0, 0, 0, 0),
+             (3, 20261220, 0, 600, 0, 0, 0, 0, 0), ({big}, 20261220, 0, 600, 0, 0, 0, 0, 0);
+         INSERT INTO intervals VALUES (20261220, 2, 100, 600), (20261220, 3, 700, 600),
+             (20261220, {big}, 1300, 600), (20261220, 4, 1900, 600);"
+    ))
+    .unwrap();
+    drop(conn);
+
+    let row = |path: &str, start| (path.to_string(), "2026-12-20".to_string(), start, 600);
+    let expected = [row("app", 100), row("app", 700), row("big", 1300)];
+    let read = read_database(&path).unwrap();
+    // Merged in, the stray interval would outlive its node and break the next save.
+    let mut merged = Database::default();
+    let mut other = Store::create(&dir.path("merged.sqlite"), &mut merged).unwrap();
+    merged.merge_in(&read);
+    let gone = merged.tree.find_path(&["gone"]).unwrap();
+    assert!(merged.tree.remove(gone));
+    assert_eq!(other.save(&mut merged).unwrap().intervals_written, 3);
+    assert_eq!(intervals(&other, &merged.tree), expected);
+
+    let mut store = Store::open(&path).unwrap();
+    let (mut db, _) = store.load().unwrap();
+    assert_eq!(intervals(&store, &db.tree), expected);
+    store.save(&mut db).unwrap();
+    assert_eq!(intervals(&store, &db.tree), expected);
+    assert_eq!(intervals(&store, &reload(&path).tree), expected);
+}
+
 #[test]
 fn pt_db_export_reports_intervals_and_leaves_its_input_alone() {
     let dir = TempDir::new("pt-db-export");
