@@ -429,10 +429,33 @@ try {
         [Ui]::Send($rows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -gt 1
     })
     Save-Screenshot $stats 'timeline'
+    $programs = [Ui]::Send($rows, 0x1004, 0, [IntPtr]::Zero).ToInt32()
     Select-Combo $stats 1084 1 # By window
+    [void](Wait-For 'the windows of one program to get rows of their own' {
+        [Ui]::Send($rows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -gt $programs
+    })
     Save-Screenshot $stats 'timeline-windows'
     [Ui]::Post((Find-Control $stats 1081), [Ui]::Click, 0, [IntPtr]::Zero) # Previous day
     [void](Wait-For 'the prior day to return' { [Ui]::ReadText($summary) -eq $priorDay })
+
+    Write-Host 'The timeline fits a small window'
+    $size = [Ui]::WindowSize($stats)
+    $scale = [Ui]::GetDpiForWindow($stats) / 96
+    $problems = @()
+    [Ui]::Resize($stats, [int](900 * $scale), [int](300 * $scale))
+    [Ui]::Post((Find-Control $stats 1083), [Ui]::Click, 0, [IntPtr]::Zero) # Next day
+    [void](Wait-For 'more rows than fit' { [Ui]::HasStyle($rows, 0x00200000) }) # WS_VSCROLL
+    [void][Ui]::Send($stats, 0, 0, [IntPtr]::Zero) # Wait for the list to be laid out.
+    Save-Screenshot $stats 'timeline-low'
+    if ([Ui]::HasStyle($rows, 0x00100000)) { # WS_HSCROLL
+        $problems += 'the vertical scroll bar brought a horizontal one along'
+    }
+    [Ui]::Resize($stats, [int](400 * $scale), [int](300 * $scale)) # As small as dragging makes it.
+    Save-Screenshot $stats 'timeline-small'
+    $misplaced = [Ui]::Misplaced($stats, 1081..1087)
+    if ($misplaced) { $problems += "controls $misplaced are cut off or overlap" }
+    if ($problems) { throw "In a small window, $($problems -join ' and ')" }
+    [Ui]::Resize($stats, $size[0], $size[1])
     Select-Combo $stats 1039 10 # All Time
     [Ui]::Text((Find-Control $stats 1019), $search)
     [void](Wait-For 'the text filter to leave nothing of today' {
