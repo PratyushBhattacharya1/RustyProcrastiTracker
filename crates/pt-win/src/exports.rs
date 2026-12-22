@@ -175,22 +175,20 @@ pub fn export_view(owner: HWND) {
                 &format!("Couldn't export to {}: {e}", path.display()),
             )
         };
-        let mut view = match view {
+        let (mut view, skipped_limits) = match view {
             Ok(view) => view,
             Err(e) => {
                 couldnt_export(e);
                 return;
             }
         };
-        // Limits stay with this database, so the view has none of them.
-        let limits = app::with(|app| limits::limits(app.db(), app::today(app.settings())).len());
         // These rules can contain private names that never appeared in the view.
         let skipped_rules = view.settings.rules.len();
         view.settings.rules.clear();
         match export_database(&path, &mut view) {
             Ok(Some(mut report)) => {
                 report.skipped_rules = skipped_rules;
-                report.skipped_limits = limits.unwrap_or(0);
+                report.skipped_limits = skipped_limits;
                 if let Some(text) = lost_in_export(&report) {
                     message(Some(owner), &text, MB_ICONWARNING | MB_OK);
                 }
@@ -201,11 +199,13 @@ pub fn export_view(owner: HWND) {
     });
 }
 
-/// The database cut down to the last view.
-fn view_database(app: &App, legacy: bool) -> Result<Database, pt_store::Error> {
+/// The database cut down to the last view, without daily limits, and how many of those
+/// it would have.
+fn view_database(app: &App, legacy: bool) -> Result<(Database, usize), pt_store::Error> {
     let tree = &app.db().tree;
     let filter = stats::view_filter(app)?;
     let acc = core_stats::accumulate(tree, &filter);
+    let limits = limits::count_in_view(app.db(), &acc);
     // No `.PT` file has intervals.
     let intervals = if legacy {
         Vec::new()
@@ -217,10 +217,11 @@ fn view_database(app: &App, legacy: bool) -> Result<Database, pt_store::Error> {
     for tag in &mut settings.tags {
         tag.daily_limit = 0;
     }
-    Ok(Database {
+    let view = Database {
         settings,
         tree: export::view_tree(tree, &filter, &acc, &intervals),
-    })
+    };
+    Ok((view, limits))
 }
 
 /// What the `.PT` format couldn't hold, if anything. That it has no intervals goes

@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use crate::stats::format_duration;
+use crate::stats::{Accumulation, format_duration};
 use crate::{Database, Date, NodeId};
 
 /// The highest limit: a whole day.
@@ -88,6 +88,17 @@ pub fn limits(db: &Database, day: Date) -> Vec<Limit> {
         })
         .chain(nodes.into_iter().map(|(limit, _)| limit))
         .collect()
+}
+
+/// How many limits are on what an export of a view holds: on the tags, which all come
+/// along, and on the nodes that [`view_tree`](crate::stats::export::view_tree) keeps.
+pub fn count_in_view(db: &Database, view: &Accumulation) -> usize {
+    let tags = db.settings.tags.iter().filter(|tag| tag.daily_limit > 0);
+    let nodes = db.tree.ids().filter(|&id| {
+        let kept = id == db.tree.root() || view.seconds(id) > 0;
+        kept && db.tree.node(id).daily_limit() > 0
+    });
+    tags.count() + nodes.count()
 }
 
 /// What a limit is called: the tag's name, or the node's path. Empty for a node that is
@@ -282,7 +293,8 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stats::tests::{date, day};
+    use crate::stats::tests::{date, day, everything};
+    use crate::stats::{Filter, accumulate};
 
     const TODAY: &str = "2026-12-22";
 
@@ -301,6 +313,27 @@ mod tests {
             db.tree.add_day(id, day(TODAY, 0, 600));
         }
         (db, [chrome, docs, video, editor])
+    }
+
+    #[test]
+    fn a_view_has_the_limits_on_its_tags_and_nodes() {
+        let (mut db, [chrome, docs, video, editor]) = sample();
+        let root = db.tree.root();
+        for id in [root, chrome, docs, video, editor] {
+            set(&mut db, Target::Node(id), 60);
+        }
+        set(&mut db, Target::Tag(5), 60);
+        let count = |text: &str| {
+            let filter = Filter {
+                text: text.into(),
+                ..everything()
+            };
+            count_in_view(&db, &accumulate(&db.tree, &filter))
+        };
+        assert_eq!(count(""), 6);
+        // docs, chrome above it, the root and the tag.
+        assert_eq!(count("docs"), 4);
+        assert_eq!(count("nothing has this name"), 2);
     }
 
     /// Records time the way the app does, and returns what it reached.
