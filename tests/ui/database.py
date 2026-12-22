@@ -153,6 +153,10 @@ def main():
                 "SELECT name, daily_limit FROM nodes WHERE daily_limit <> 0"
             ).fetchall() != [(name, int(minutes))]:
                 raise SystemExit("The daily limit was not saved with its node")
+        elif action == "hidden":
+            print(db.execute(
+                "SELECT count(*) FROM nodes WHERE hidden AND name = ?", (args[0],)
+            ).fetchone()[0])
         elif action == "export":
             # Verify that the export kept the selected row and its time.
             rows = db.execute("SELECT path, active_seconds FROM day_records").fetchall()

@@ -222,16 +222,52 @@ public static class Ui
         return matches;
     }
 
+    private static object TreeRow(IAccessible tree, string name)
+    {
+        foreach (object child in Children(tree))
+            if (child is int && tree.get_accName(child).EndsWith(" - " + name, StringComparison.Ordinal))
+                return child;
+        return null;
+    }
+
+    // Whether the tree holds the row, visible or not.
+    public static bool HasTreeRow(IntPtr window, string name)
+    {
+        return TreeRow(Accessible(window), name) != null;
+    }
+
     public static bool SelectTreeRow(IntPtr window, string name)
     {
         var tree = Accessible(window);
-        foreach (object child in Children(tree)) {
-            if (child is int && tree.get_accName(child).EndsWith(" - " + name, StringComparison.Ordinal)) {
-                tree.accSelect(3, child); // Take focus and selection.
-                return true;
-            }
-        }
-        return false;
+        object row = TreeRow(tree, name);
+        if (row != null) tree.accSelect(3, row); // Take focus and selection.
+        return row != null;
+    }
+
+    // Opens or closes a row the way a screen reader does, without selecting it.
+    public static bool ToggleTreeRow(IntPtr window, string name)
+    {
+        var tree = Accessible(window);
+        object row = TreeRow(tree, name);
+        if (row != null) tree.accDoDefaultAction(row);
+        return row != null;
+    }
+
+    public static bool IsTreeRowSelected(IntPtr window, string name)
+    {
+        var tree = Accessible(window);
+        object row = TreeRow(tree, name);
+        return row != null && (Convert.ToInt32(tree.get_accState(row)) & 0x2) != 0;
+    }
+
+    // Rows with something under them that are closed.
+    public static int ClosedTreeRows(IntPtr window)
+    {
+        var tree = Accessible(window);
+        int closed = 0;
+        foreach (object child in Children(tree))
+            if (child is int && (Convert.ToInt32(tree.get_accState(child)) & 0x400) != 0) closed++;
+        return closed;
     }
 
 

@@ -71,7 +71,8 @@ runs it on every PR. The tricks it uses, for writing new cases:
 - UI Automation sees the statistics window's tree view as an empty pane. Use MSAA:
   `AccessibleObjectFromWindow(hwnd, OBJID_CLIENT, IID_IAccessible)` and
   `AccessibleChildren`. Row names are the labels; `accState & 0x8000` means the row is in a
-  collapsed parent; `accSelect(3, child)` selects one row. Tabs have no default action:
+  collapsed parent; `accSelect(3, child)` selects one row. Rows under a closed row are only
+  there once it has been opened. Tabs have no default action:
   click them at `accLocation` with posted `WM_LBUTTONDOWN` and `WM_LBUTTONUP`.
 - Call `SetProcessDPIAware()` before capturing a window, or the capture is cut short.
 - Combo boxes: `CB_SETCURSEL`, then post `WM_COMMAND` with `CBN_SELENDOK` (9) in the high
