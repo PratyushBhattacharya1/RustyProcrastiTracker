@@ -722,6 +722,12 @@ impl Stats {
         }
     }
 
+    /// How wide a vertical scroll bar is.
+    pub(super) fn scroll_bar_width(&self) -> i32 {
+        // SAFETY: no pointers involved.
+        unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(self.dialog)) }
+    }
+
     /// The tab strip spans the top; the page below it holds either the tree or the time
     /// graph.
     fn layout(&self) {
@@ -824,10 +830,7 @@ impl Stats {
         );
         // The time column keeps its width; the tag names take whatever is left over.
         let time_column = self.px(70);
-        // SAFETY: no pointers involved.
-        let scroll_bar =
-            unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(self.dialog)) };
-        let name_column = (panel_width - time_column - scroll_bar).max(self.px(40));
+        let name_column = (panel_width - time_column - self.scroll_bar_width()).max(self.px(40));
         list_set_column_width(self.tag_times, 0, name_column);
         list_set_column_width(self.tag_times, 1, time_column);
         let graph_left = panel_right + margin;
