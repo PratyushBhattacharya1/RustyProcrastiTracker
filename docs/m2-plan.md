@@ -154,7 +154,9 @@ In order. Each line gives the issues it closes, then what it does.
     intervals for the time-of-day filter. What it gains is measured in item 18.
 18. **`m2/report`: benchmark and manual test.** The milestone 2 benchmark against
     milestone 1 and the C++ baseline, the manual test (including the settled issues'
-    checks above), and `docs/m2-features.md` listing each issue's outcome.
+    checks above), and [`m2-features.md`](m2-features.md) listing each issue's outcome.
+    The outcomes and the [manual test](m2-manual-test.md) are written. Running that test and
+    the benchmark is still to do.
 
 ## Across all PRs
 
@@ -165,8 +167,8 @@ In order. Each line gives the issues it closes, then what it does.
   intervals, rules) is left out of a `.PT` export, with a message.
 - **The data crates stay portable.** Rules, tags, filters, intervals and exports are
   `pt-core` and `pt-store` code with unit tests; `pt-win` only shows them.
-- **This plan stays current.** Each PR updates its entry here, and PR 18 replaces this
-  section with the outcome.
+- **This plan stays current.** Each PR updates its entry here. The outcomes are in
+  [`m2-features.md`](m2-features.md).
 
 ## Your call
 
