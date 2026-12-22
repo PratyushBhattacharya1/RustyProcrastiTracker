@@ -26,7 +26,9 @@ still uses.
 - [ ] Totals for All Time are the same as in the older version.
 - [ ] `db_BEFORE_UPGRADE_1.sqlite` is in the folder if the copy was a milestone 1 database.
 - [ ] Statistics opens and closes quickly with your real data.
-- [ ] Rows open and close, and reopened rows show what was in them.
+- [ ] Rows open and close with the mouse, also those beside the graph in Time View, and
+      reopened rows show what was in them.
+- [ ] With a row selected, `*` on the number pad opens every row under it without a long wait.
 
 ## A few days of normal use
 
@@ -52,7 +54,8 @@ still uses.
 - [ ] The icon comes back after restarting Windows Explorer from Task Manager (#46).
 - [ ] A daily limit of a minute or two on a program you use shows one notification, and a
       click on it opens Statistics (#79).
-- [ ] A limit reached during a fullscreen game or video: when does the notification show?
+- [ ] A limit reached during a fullscreen game or video, or with Do Not Disturb on: when does
+      the notification show, or does it at least wait in the notification center?
 
 ## Look
 

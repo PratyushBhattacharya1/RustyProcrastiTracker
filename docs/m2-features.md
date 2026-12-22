@@ -43,7 +43,7 @@ date range, a double-click zooms to a day, and pointing at a bar lists the time 
 |---|---|---|
 | #3 Pause tracking | ✅ | Tray menu > Pause Tracking: 15 minutes, an hour, or until resumed. The icon shows it. |
 | #18 Regular expressions | ✅ | Tray menu > Tracking Rules: rewrite titles before they are stored, or leave programs and titles out. |
-| #79 Time limits | ✅ | Right-click a row or a tag > Set Daily Limit. A notification tells you when it is reached. The app doesn't block anything. |
+| #79 Time limits | ✅ | Right-click a row or a tag > Set Daily Limit. A notification tells you when it is reached, but Windows doesn't pop it up while Do Not Disturb is on. The app doesn't block anything. |
 | #86 Video players count as active | ✅ | Tracking Rules > "Keep program active": it stays active while it is in front. |
 | #90 Not idle while the webcam is on | ✅ | Advanced Settings > "Stay active while a camera or microphone is in use". Off by default. |
 | #42 Take back the time before going idle | ✅ | Advanced Settings > "Discard time since the last activity when idle". Off by default. |
