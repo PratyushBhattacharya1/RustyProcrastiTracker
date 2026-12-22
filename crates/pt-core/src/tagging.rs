@@ -13,6 +13,7 @@ impl Database {
         self.settings.tags.push(Tag {
             name: name.into(),
             color,
+            daily_limit: 0,
         });
         Some(index)
     }
@@ -63,7 +64,7 @@ impl Database {
     }
 
     /// Adds another database's time using exact tag names to find matching tags.
-    /// Existing names keep their local colors. Incoming slot zero always maps to zero.
+    /// Existing names keep their local colors, and no limits come along. Incoming slot zero always maps to zero.
     pub fn merge_in(&mut self, other: &Database) {
         let local = &mut self.settings.tags;
         let mut names = HashMap::new();
@@ -74,7 +75,10 @@ impl Database {
         for tag in other.settings.tags.iter().skip(1) {
             let index = *names.entry(tag.name.clone()).or_insert_with(|| {
                 let index = local.len();
-                local.push(tag.clone());
+                local.push(Tag {
+                    daily_limit: 0,
+                    ..tag.clone()
+                });
                 index
             });
             slots.push(index);

@@ -111,6 +111,10 @@
 #define IDC_TIMELINE_LIST               1087
 #define IDC_HOURS_FROM                  1088
 #define IDC_HOURS_TO                    1089
+#define IDD_LIMITS                      113
+#define IDC_LIMITS_LIST                 1090
+#define IDC_LIMIT_CHANGE                1091
+#define IDC_LIMIT_REMOVE                1092
 #define IDC_STATIC                      -1
 
 // Next default values for new objects

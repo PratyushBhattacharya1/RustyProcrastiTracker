@@ -209,8 +209,13 @@ fn view_database(app: &App, legacy: bool) -> Result<Database, pt_store::Error> {
     } else {
         app.store().intervals(tree, &(filter.first..=filter.last))?
     };
+    let mut settings = app.settings().clone();
+    // The limits on nodes don't come along either: they are about this copy's use.
+    for tag in &mut settings.tags {
+        tag.daily_limit = 0;
+    }
     Ok(Database {
-        settings: app.settings().clone(),
+        settings,
         tree: export::view_tree(tree, &filter, &acc, &intervals),
     })
 }

@@ -198,6 +198,17 @@ pub struct ExportReport {
     pub shortened_tag_names: usize,
     /// Intervals among the tree's unsaved changes; the format only has daily totals.
     pub skipped_intervals: usize,
+    /// Daily limits on nodes and tags, which the format cannot store.
+    pub skipped_limits: usize,
+}
+
+fn count_limits(db: &Database) -> usize {
+    let tags = db.settings.tags.iter().filter(|tag| tag.daily_limit > 0);
+    let nodes = db
+        .tree
+        .ids()
+        .filter(|&id| db.tree.node(id).daily_limit() > 0);
+    tags.count() + nodes.count()
 }
 
 /// Converts to a version 14 `.PT` database the C++ app can load.
@@ -205,6 +216,7 @@ pub fn export_legacy(db: &Database) -> (pt_legacy::Database, ExportReport) {
     let mut report = ExportReport {
         skipped_rules: db.settings.rules.len(),
         skipped_intervals: db.tree.changes().intervals().count(),
+        skipped_limits: count_limits(db),
         ..ExportReport::default()
     };
     let s = &db.settings;

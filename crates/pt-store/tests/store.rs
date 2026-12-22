@@ -66,9 +66,18 @@ fn assert_same(expected: &pt_legacy::Database, actual: &pt_legacy::Database) {
 }
 
 /// Takes out what schema version 6 added, to fake an older file.
-fn drop_intervals(conn: &rusqlite::Connection) {
+/// Takes out what versions 6 and 7 added.
+fn to_version_5(conn: &rusqlite::Connection) {
+    to_version_6(conn);
     conn.execute_batch("DROP VIEW interval_records; DROP TABLE intervals;")
         .unwrap();
+}
+
+fn to_version_6(conn: &rusqlite::Connection) {
+    conn.execute_batch(
+        "ALTER TABLE nodes DROP COLUMN daily_limit; ALTER TABLE tags DROP COLUMN daily_limit;",
+    )
+    .unwrap();
 }
 
 fn interval(node: NodeId, day: &str, start: i64, seconds: u32) -> Interval {
@@ -521,7 +530,7 @@ fn upgrades_version_one_without_losing_tag_assignments() {
     // V1 had no tracking rules table and required fifteen tag slots on read.
     let conn = store.connection();
     conn.execute_batch("DROP TABLE tracking_rules").unwrap();
-    drop_intervals(conn);
+    to_version_5(conn);
     conn.execute("DELETE FROM tags WHERE id = 3", []).unwrap();
     conn.pragma_update(None, "user_version", 1).unwrap();
     drop(store);
@@ -1021,7 +1030,7 @@ fn migrates_v2_and_round_trips_tracking_rules() {
     let conn = store.connection();
     conn.execute_batch("DROP TABLE tracking_rules; PRAGMA user_version = 2;")
         .unwrap();
-    drop_intervals(conn);
+    to_version_5(conn);
     drop(store);
 
     let old = read_database(&path).unwrap();
@@ -1080,7 +1089,7 @@ fn migrates_v3_with_rules_and_persists_auto_tags() {
          PRAGMA user_version = 3;",
         )
         .unwrap();
-    drop_intervals(store.connection());
+    to_version_5(store.connection());
     drop(store);
 
     let old = read_database(&path).unwrap();
@@ -1128,7 +1137,7 @@ fn migrates_v4_with_tag_targets_and_saves_idle_preferences() {
          PRAGMA user_version = 4;",
         )
         .unwrap();
-    drop_intervals(store.connection());
+    to_version_5(store.connection());
     drop(store);
 
     let mut store = Store::open(&path).unwrap();
@@ -1210,7 +1219,17 @@ fn a_milestone_1_database_upgrades_in_place_and_leaves_a_copy() {
     for table in ["nodes", "days", "tags"] {
         let kept = rows(&old, table);
         assert!(!kept.is_empty());
-        assert_eq!(kept, rows(new, table), "{table}");
+        let mut upgraded = rows(new, table);
+        for row in &mut upgraded {
+            // Newer columns come last and start out as 0.
+            let added = row.split_off(kept[0].len());
+            assert!(
+                added
+                    .iter()
+                    .all(|v| *v == rusqlite::types::Value::Integer(0))
+            );
+        }
+        assert_eq!(kept, upgraded, "{table}");
     }
     drop((old, opened));
 
@@ -1551,8 +1570,8 @@ fn intervals_follow_the_repairs_of_a_load() {
     // "app" is there twice, once with a key too big to keep; "gone" has no record.
     let big = i64::from(pt_core::MAX_KEY) + 5;
     conn.execute_batch(&format!(
-        "INSERT INTO nodes VALUES (2, 1, 'app', 0, 0), (3, 1, 'app', 0, 0),
-             ({big}, 1, 'big', 0, 0), (4, 1, 'gone', 0, 0);
+        "INSERT INTO nodes (id, parent, name) VALUES (2, 1, 'app'), (3, 1, 'app'),
+             ({big}, 1, 'big'), (4, 1, 'gone');
          INSERT INTO days VALUES (2, 20261220, 0, 600, 0, 0, 0, 0, 0),
              (3, 20261220, 0, 600, 0, 0, 0, 0, 0), ({big}, 20261220, 0, 600, 0, 0, 0, 0, 0);
          INSERT INTO intervals VALUES (20261220, 2, 100, 600), (20261220, 3, 700, 600),
@@ -1604,11 +1623,73 @@ fn pt_db_export_reports_intervals_and_leaves_its_input_alone() {
 
     // Reading an older database for its data doesn't upgrade it.
     let conn = rusqlite::Connection::open(&path).unwrap();
-    drop_intervals(&conn);
+    to_version_5(&conn);
     conn.pragma_update(None, "user_version", 5).unwrap();
     drop(conn);
     let before = std::fs::read(&path).unwrap();
     export("old.PT");
     assert!(std::fs::read(&path).unwrap() == before);
     assert_eq!(file_names(&dir), [DB_FILE, "new.PT", "old.PT"]);
+}
+
+#[test]
+fn daily_limits_are_saved_and_left_out_of_other_formats() {
+    let dir = TempDir::new("limits");
+    let path = dir.path(DB_FILE);
+    let mut db = Database::default();
+    let root = db.tree.root();
+    let app = db.tree.insert_path(&["app"]);
+    let page = db.tree.insert_path(&["app", "page"]);
+    db.tree.add_day(page, sample("2026-12-20", 600));
+    db.settings.tags[2].daily_limit = 45;
+    db.tree.set_daily_limit(root, 480);
+    let mut store = Store::create(&path, &mut db).unwrap();
+    // One that is saved with everything, and one that is saved as a change.
+    db.tree.set_daily_limit(app, 30);
+    assert_eq!(store.save(&mut db).unwrap().nodes_written, 1);
+    db.settings.tags[3].daily_limit = 1440;
+    assert!(store.has_unsaved(&db));
+    store.save(&mut db).unwrap();
+    drop(store);
+
+    let limits = |db: &Database| {
+        let nodes = db.tree.ids().map(|id| db.tree.node(id).daily_limit());
+        let tags = db.settings.tags.iter().map(|tag| tag.daily_limit);
+        (nodes.collect::<Vec<_>>(), tags.take(5).collect::<Vec<_>>())
+    };
+    let expected = (vec![480, 30, 0], vec![0, 0, 45, 1440, 0]);
+    assert_eq!(limits(&reload(&path)), expected);
+    let mut read = read_database(&path).unwrap();
+    assert_eq!(limits(&read), expected);
+    let report = export_database(&dir.path("copy.PT"), &mut read).unwrap();
+    assert_eq!(report.unwrap().skipped_limits, 4);
+
+    // Values no version writes are brought into range.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "UPDATE nodes SET daily_limit = -5 WHERE name = 'app';
+         UPDATE tags SET daily_limit = 99999 WHERE id = 2;",
+    )
+    .unwrap();
+    assert_eq!(
+        limits(&reload(&path)),
+        (vec![480, 0, 0], vec![0, 0, 1440, 1440, 0])
+    );
+
+    // Version 6 had none, and is read as it is or upgraded.
+    to_version_6(&conn);
+    conn.pragma_update(None, "user_version", 6).unwrap();
+    drop(conn);
+    let none = (vec![0; 3], vec![0; 5]);
+    assert_eq!(limits(&read_database(&path).unwrap()), none);
+    let mut store = Store::open(&path).unwrap();
+    let (mut db, report) = store.load().unwrap();
+    assert!(report.is_clean());
+    assert_eq!(limits(&db), none);
+    let app = db.tree.find_path(&["app"]).unwrap();
+    db.tree.set_daily_limit(app, 5);
+    store.save(&mut db).unwrap();
+    drop(store);
+    assert_eq!(limits(&reload(&path)).0, [0, 5, 0]);
+    assert!(dir.path("db_BEFORE_UPGRADE_6.sqlite").exists());
 }

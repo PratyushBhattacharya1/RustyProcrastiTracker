@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 
+use pt_core::limits::Target;
 use pt_core::{Rgb, Tag};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -35,6 +36,7 @@ const RENAME: usize = 2;
 const COLOR: usize = 3;
 const REMOVE: usize = 4;
 const FOCUS_GRAPH: usize = 5;
+const LIMIT: usize = 6;
 const FIRST_TAG: usize = 10;
 
 thread_local! {
@@ -320,6 +322,7 @@ pub(super) fn context(dialog: HWND, control: HWND, position: LPARAM) -> bool {
                 .flatten();
                 if node.is_some() {
                     popup.item(FOCUS_GRAPH, w!("Focus &Time View on This Node"));
+                    popup.item(LIMIT, w!("Set Daily &Limit..."));
                     popup.separator();
                 }
                 popup.add_tags(&catalog, None);
@@ -328,6 +331,8 @@ pub(super) fn context(dialog: HWND, control: HWND, position: LPARAM) -> bool {
                     if let Some(node) = node {
                         with(|s| s.focus_graph(node));
                     }
+                } else if command == LIMIT {
+                    menu::limit_selection(dialog);
                 } else if let Some(tag) = command.checked_sub(FIRST_TAG) {
                     menu::apply_tag_index(tag);
                 }
@@ -348,6 +353,7 @@ fn tag_menu(dialog: HWND, list: HWND, point: POINT, catalog: &[Tag], index: Opti
         popup.separator();
         popup.item(RENAME, w!("&Rename"));
         popup.item(COLOR, w!("Change &Color..."));
+        popup.item(LIMIT, w!("Set Daily &Limit..."));
         if catalog.len() > 1
             && let Some(colors) = Popup::new()
         {
@@ -376,6 +382,7 @@ fn tag_menu(dialog: HWND, list: HWND, point: POINT, catalog: &[Tag], index: Opti
         (RENAME, Some(index)) => rename(list, index),
         (COLOR, Some(index)) => recolor(dialog, index),
         (REMOVE, Some(index)) => remove(dialog, index),
+        (LIMIT, Some(index)) => crate::limits::ask(dialog, &[Target::Tag(index)]),
         (command, Some(index)) if command >= FIRST_TAG => swap_colors(index, command - FIRST_TAG),
         _ => {}
     }

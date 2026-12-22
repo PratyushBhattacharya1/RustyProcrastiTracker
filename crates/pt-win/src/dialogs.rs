@@ -87,7 +87,7 @@ pub fn about(owner: HWND) {
 
 /// Runs a modal dialog, or brings it to the front if it is already open: the tray menu
 /// still works while one is.
-fn modal(owner: HWND, template: u16, proc: DLGPROC, open: &'static LocalKey<Cell<HWND>>) {
+pub fn modal(owner: HWND, template: u16, proc: DLGPROC, open: &'static LocalKey<Cell<HWND>>) {
     let already = open.get();
     if !already.is_invalid() {
         // SAFETY: the dialog is still open, or this fails harmlessly.

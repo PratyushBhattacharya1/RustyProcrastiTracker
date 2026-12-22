@@ -257,7 +257,8 @@ struct Stats {
     page: Page,
 }
 
-fn dpi_scale(window: HWND, value: i32) -> i32 {
+/// Pixels at 96 dots per inch as pixels on the window's monitor.
+pub fn dpi_scale(window: HWND, value: i32) -> i32 {
     // SAFETY: no pointers involved.
     let dpi = unsafe { GetDpiForWindow(window) }.max(96);
     value * dpi as i32 / 96

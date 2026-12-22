@@ -143,7 +143,7 @@ In order. Each line gives the issues it closes, then what it does.
     statistics window that shows one day's intervals in order, coloured by tag, and a
     time-of-day filter for the tree. The tray and `pt-db` export the timeline as CSV.
 15. **`m2/limits`: time limits.** #79 and #37's timer. A daily limit on a tag or node, and
-    a tray notification when it is reached.
+    a tray notification when it is reached. Daily Limits in the tray menu lists them.
 16. **`m2/dark-mode`: dark mode.** #107. Statistics, Time View and the app's own dialogs
     follow the Windows app theme. High Contrast takes precedence. File dialogs and menus
     use Windows' appearance. The Windows UI suite also runs in dark mode.

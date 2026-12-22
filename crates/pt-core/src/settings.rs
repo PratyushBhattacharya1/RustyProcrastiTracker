@@ -84,6 +84,9 @@ impl FromStr for Rgb {
 pub struct Tag {
     pub name: String,
     pub color: Rgb,
+    /// Minutes a day to spend on it before the user is told; 0 is no limit (see
+    /// [`crate::limits`]).
+    pub daily_limit: u16,
 }
 
 impl Tag {
@@ -95,6 +98,7 @@ impl Tag {
             .map(|&(name, color)| Tag {
                 name: name.to_owned(),
                 color: Rgb::from_colorref(color),
+                daily_limit: 0,
             })
             .collect()
     }

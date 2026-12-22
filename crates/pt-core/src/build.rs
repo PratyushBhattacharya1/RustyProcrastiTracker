@@ -133,6 +133,13 @@ impl TreeBuilder {
         self.keep_key(id, key);
     }
 
+    /// Sets the daily limit of the node with this key, which must have been added before.
+    pub fn daily_limit(&mut self, key: u32, minutes: u16) {
+        if let Some(&id) = self.keys.get(&key) {
+            slot(&mut self.tree, id).daily_limit = minutes;
+        }
+    }
+
     /// Adds a day record to the node with this key, which must have been added before.
     pub fn day(&mut self, key: u32, day: Day) {
         let id = match self.last_day_key {

@@ -9,8 +9,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
 use windows::Win32::UI::Controls::{LIM_LARGE, LIM_SMALL, LoadIconMetric};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW,
@@ -25,7 +25,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::app::{self, App, Pause};
 use crate::util::{instance, resource};
-use crate::{dialogs, exports, stats};
+use crate::{dialogs, exports, limits, stats};
 
 /// The tray icon's notifications.
 pub const WM_TRAY: u32 = WM_USER + 1;
@@ -41,6 +41,7 @@ pub const WM_WARN: u32 = WM_APP + 3;
 pub const CMD_STATS: u16 = u16::from_be_bytes(*b"ST");
 pub const CMD_SETTINGS: u16 = u16::from_be_bytes(*b"AS");
 const CMD_TRACKING_RULES: u16 = u16::from_be_bytes(*b"TR");
+const CMD_LIMITS: u16 = u16::from_be_bytes(*b"DL");
 pub const CMD_ABOUT: u16 = u16::from_be_bytes(*b"AB");
 pub const CMD_EXPORT_HTML: u16 = u16::from_be_bytes(*b"EH");
 const CMD_EXPORT_PATH_CSV: u16 = u16::from_be_bytes(*b"EC");
@@ -173,9 +174,7 @@ fn tray_data(window: HWND, paused: bool) -> NOTIFYICONDATAW {
     } else {
         "ProcrastiTracker (active)"
     };
-    for (to, from) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
-        *to = from;
-    }
+    copy_text(&mut data.szTip, tip);
     data
 }
 
@@ -203,6 +202,27 @@ fn add_tray_icon(window: HWND, paused: bool) -> bool {
     unsafe {
         Shell_NotifyIconW(NIM_ADD, &data).as_bool()
             || Shell_NotifyIconW(NIM_MODIFY, &data).as_bool()
+    }
+}
+
+/// Shows a notification, without a sound or a window of our own. Windows decides whether
+/// it shows at once: it can hold it back while something is fullscreen. Without a tray
+/// icon there is none.
+pub fn notify(window: HWND, title: &str, text: &str) {
+    let mut data = tray_data(window, false);
+    data.uFlags = NIF_INFO;
+    data.dwInfoFlags = NIIF_INFO;
+    copy_text(&mut data.szInfoTitle, title);
+    copy_text(&mut data.szInfo, text);
+    // SAFETY: data is a valid NOTIFYICONDATAW, and NIF_INFO leaves the icon as it is.
+    let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+}
+
+/// Copies as much of `text` as fits into a zeroed buffer with a terminator.
+fn copy_text(to: &mut [u16], text: &str) {
+    let room = to.len() - 1;
+    for (to, from) in to[..room].iter_mut().zip(text.encode_utf16()) {
+        *to = from;
     }
 }
 
@@ -270,7 +290,8 @@ extern "system" fn window_proc(
         WM_TRAY => {
             let event = lparam.0 as u32 & 0xFFFF;
             match event {
-                WM_LBUTTONUP => stats::show(window),
+                // A click on a notification asks for more about it.
+                WM_LBUTTONUP | NIN_BALLOONUSERCLICK => stats::show(window),
                 WM_RBUTTONUP => show_menu(window),
                 _ => {}
             }
@@ -308,6 +329,7 @@ fn command(window: HWND, id: u16) -> bool {
         CMD_STATS => stats::show(window),
         CMD_SETTINGS => dialogs::settings(window),
         CMD_TRACKING_RULES => crate::tracking_rules::show(window),
+        CMD_LIMITS => limits::show(window),
         CMD_ABOUT => dialogs::about(window),
         CMD_EXPORT_HTML => exports::export_html(window),
         CMD_EXPORT_VIEW => exports::export_view(window),
@@ -348,6 +370,7 @@ fn show_menu(window: HWND) {
             (CMD_STATS, w!("View Statistics..")),
             (CMD_SETTINGS, w!("Advanced Settings..")),
             (CMD_TRACKING_RULES, w!("Tracking Rules...")),
+            (CMD_LIMITS, w!("Daily Limits...")),
             (CMD_EXPORT_HTML, w!("Export HTML (view)..")),
             (CMD_EXPORT_VIEW, w!("Export database (view) ..")),
             (CMD_EXPORT_PATH_CSV, w!("Export Paths as CSV...")),

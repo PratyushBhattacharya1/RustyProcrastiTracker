@@ -11,7 +11,7 @@ pub const APPLICATION_ID: i64 = 0x5054_4442;
 
 /// `PRAGMA user_version` this crate writes. Bump it with a migration in [`init`] for
 /// every schema change.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// The activity tables. Version 2 allowed variable tag counts.
 ///
@@ -28,7 +28,9 @@ CREATE TABLE nodes (
     name   TEXT    NOT NULL,
     -- Index into tags; 0 means the node inherits its parent's tag.
     tag    INTEGER NOT NULL DEFAULT 0,
-    hidden INTEGER NOT NULL DEFAULT 0
+    hidden INTEGER NOT NULL DEFAULT 0,
+    -- Minutes a day before the user is told; 0 is no limit. Since version 7.
+    daily_limit INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX nodes_by_parent ON nodes (parent, name);
 
@@ -52,7 +54,9 @@ CREATE TABLE tags (
     id    INTEGER PRIMARY KEY,
     name  TEXT NOT NULL,
     -- #rrggbb
-    color TEXT NOT NULL
+    color TEXT NOT NULL,
+    -- As in nodes.
+    daily_limit INTEGER NOT NULL DEFAULT 0
 );
 
 -- Preferences and view settings, by name (see pt_core::SETTING_NAMES).
@@ -172,7 +176,7 @@ pub fn init(conn: &Connection) -> Result<(), Error> {
     } else {
         match version {
             1 => migrate_tags(&tx)?,
-            2..=5 => {}
+            2..=6 => {}
             SCHEMA_VERSION => return Ok(()),
             v if v > SCHEMA_VERSION => return Err(Error::NewerSchema(v)),
             _ => return Err(Error::NotOurs),
@@ -192,7 +196,15 @@ pub fn init(conn: &Connection) -> Result<(), Error> {
              DROP TABLE previous_rules;"
         ))?;
     }
-    tx.execute_batch(INTERVALS_SCHEMA)?;
+    if version < 6 {
+        tx.execute_batch(INTERVALS_SCHEMA)?;
+    }
+    if version != 0 {
+        tx.execute_batch(
+            "ALTER TABLE nodes ADD COLUMN daily_limit INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE tags ADD COLUMN daily_limit INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())
@@ -222,6 +234,12 @@ fn migrate_tags(tx: &Transaction<'_>) -> Result<(), Error> {
 pub fn has_intervals(conn: &Connection) -> Result<bool, Error> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     Ok(version >= 6)
+}
+
+/// What to select for a node's or tag's daily limit, which older versions don't have.
+pub fn limit_column(conn: &Connection) -> Result<&'static str, Error> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    Ok(if version >= 7 { "daily_limit" } else { "0" })
 }
 
 /// Checks that `conn` is a database this crate can read, without writing anything to
@@ -258,14 +276,16 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         init(&conn).unwrap();
         conn.execute_batch(
-            "DROP TABLE tracking_rules; DROP VIEW interval_records; DROP TABLE intervals",
+            "DROP TABLE tracking_rules; DROP VIEW interval_records; DROP TABLE intervals;
+             ALTER TABLE nodes DROP COLUMN daily_limit;
+             ALTER TABLE tags DROP COLUMN daily_limit;",
         )
         .unwrap();
         conn.pragma_update(None, "user_version", 1).unwrap();
         init(&conn).unwrap();
-        conn.execute("INSERT INTO tags VALUES (15, 'custom', '#010203')", [])
+        conn.execute("INSERT INTO tags VALUES (15, 'custom', '#010203', 0)", [])
             .unwrap();
-        conn.execute("INSERT INTO nodes VALUES (1, NULL, '', 15, 0)", [])
+        conn.execute("INSERT INTO nodes VALUES (1, NULL, '', 15, 0, 0)", [])
             .unwrap();
 
         init(&conn).unwrap();

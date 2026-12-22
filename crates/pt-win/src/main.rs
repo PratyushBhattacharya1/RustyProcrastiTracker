@@ -35,6 +35,8 @@ mod dialogs;
 #[cfg(windows)]
 mod exports;
 #[cfg(windows)]
+mod limits;
+#[cfg(windows)]
 mod sampler;
 #[cfg(windows)]
 mod stats;

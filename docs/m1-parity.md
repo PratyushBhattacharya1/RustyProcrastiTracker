@@ -201,6 +201,13 @@ and follows the Statistics filters. Filters can also limit the statistics to a t
 day, such as 9:00 to 17:00 or 22:00 to 6:00. That counts only time recorded with its
 start, and turns the date-range edits off, since those change whole days.
 
+A node or a tag can have a daily limit, set from a right-click or the Edit menu in
+Statistics. A notification tells the user once a day when tracked time reaches it, and a
+click on it opens Statistics. A node's limit counts everything below it, and a tag's all
+nodes with that tag, inherited or not. Daily Limits in the tray menu lists them with
+today's time. Load-time culling keeps a node that has a limit. `.PT` files, view exports
+and merges leave limits out.
+
 A database from an older version is upgraded when it is opened, and a copy of it as it
 was stays in the same folder.
 
