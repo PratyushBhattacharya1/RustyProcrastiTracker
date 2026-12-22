@@ -93,9 +93,10 @@ merge and delete only in that one.
 - [ ] CSV exports open correctly in your spreadsheet program, also with accents or other scripts (#19, #53).
 - [ ] Click a tag in Statistics, select several rows with Ctrl or Shift, and press T: all
       get the tag (#28, #104, #114).
-- [ ] Merging one of the test folder's daily backups (`db_BACKUP_...`) doubles the days in it
-      and loses nothing (#116). To undo that, show All Time up to yesterday, select the top
-      row, and enter 50 in Edit > Manual Override in Date Range (#112).
+- [ ] Merging the test folder's backup of today (`db_BACKUP_...`, with today's date) doubles
+      the days before today and loses nothing (#116). To undo that, show All Time up to
+      yesterday, select the top row, and enter 50 in Edit > Manual Override in Date Range
+      (#112). Don't use an older backup: that would also halve the days after it.
 - [ ] A full disk gives one warning, not one at every save, and saving works again once
       there is room (#105). To try it, exit the test build, start it with `PT_DATA_DIR` set
       to a folder on a small USB stick, set "Autosave interval (Minutes)" to 1, and fill the
