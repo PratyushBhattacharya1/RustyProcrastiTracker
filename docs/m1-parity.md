@@ -211,7 +211,7 @@ Statistics. A notification tells the user once a day when tracked time reaches i
 click on it opens Statistics. A node's limit counts everything below it, and a tag's all
 nodes with that tag, inherited or not. Daily Limits in the tray menu lists them with
 today's time. Load-time culling keeps a node that has a limit. `.PT` files, view exports
-and merges leave limits out, and an export to `.PT` says how many there were.
+and merges leave limits out, and an export to `.PT` says how many it left out.
 
 A database from an older version is upgraded when it is opened, and a copy of it as it
 was stays in the same folder.
