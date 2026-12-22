@@ -1336,3 +1336,85 @@ fn intervals_come_along_when_databases_merge_and_export() {
     let report = export_database(&dir.path("copy.PT"), &mut read).unwrap();
     assert_eq!(report.unwrap().skipped_intervals, 2);
 }
+
+/// A file as milestone 1 left it, with enough day records for a few pages of them.
+fn old_database(path: &Path) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch(include_str!("data/milestone-1.sql"))
+        .unwrap();
+    conn.execute_batch(
+        "WITH RECURSIVE n (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999)
+         INSERT INTO days SELECT 2, 30000101 + i, 0, 600, 0, 0, 0, 0, 0 FROM n",
+    )
+    .unwrap();
+}
+
+fn file_names(dir: &TempDir) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_damaged_older_database_still_counts_as_damaged() {
+    let dir = TempDir::new("damaged-old");
+    let path = dir.path(DB_FILE);
+    old_database(&path);
+    // Garbage in the middle: the start of the file still says what it is.
+    let mut bytes = std::fs::read(&path).unwrap();
+    let middle = bytes.len() / 2 / 4096 * 4096;
+    bytes[middle..middle + 3 * 4096].fill(0xff);
+    std::fs::write(&path, &bytes).unwrap();
+
+    // So the app offers to restore a backup, and no half a copy takes up space.
+    let error = open_or_import(&dir.0).err().unwrap();
+    assert!(error.is_damage(), "{error}");
+    assert_eq!(file_names(&dir), [DB_FILE]);
+    assert!(std::fs::read(&path).unwrap() == bytes);
+}
+
+#[test]
+fn an_older_database_is_copied_with_its_log_once_it_can_be_upgraded() {
+    let dir = TempDir::new("locked-old");
+    let path = dir.path(DB_FILE);
+    old_database(&path);
+    // Another program is in the middle of a change, after one that is only in the log.
+    let blocker = rusqlite::Connection::open(&path).unwrap();
+    blocker
+        .execute_batch(
+            "PRAGMA journal_mode = WAL;
+             INSERT INTO nodes VALUES (9999, 1, 'in the log', 0, 0);
+             BEGIN IMMEDIATE;",
+        )
+        .unwrap();
+    let error = Store::open(&path).err().unwrap();
+    assert!(!error.is_damage(), "{error}");
+    let copy = dir.path("db_BEFORE_UPGRADE_1.sqlite");
+    assert!(!copy.exists(), "each try would leave another copy");
+
+    blocker.execute_batch("ROLLBACK").unwrap();
+    drop(Store::open(&path).unwrap());
+    let name: String = rusqlite::Connection::open(&copy)
+        .unwrap()
+        .query_row("SELECT name FROM nodes WHERE id = 9999", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(name, "in the log");
+}
+
+#[test]
+fn a_read_only_older_database_is_not_copied() {
+    let dir = TempDir::new("read-only-old");
+    let path = dir.path(DB_FILE);
+    old_database(&path);
+    let writable = std::fs::metadata(&path).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&path, read_only).unwrap();
+    let error = Store::open(&path).err();
+    std::fs::set_permissions(&path, writable).unwrap();
+    assert!(!error.unwrap().is_damage());
+    assert_eq!(file_names(&dir), [DB_FILE]);
+}

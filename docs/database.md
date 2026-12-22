@@ -12,7 +12,9 @@ storage schema version. The current version is 6.
 A newer app upgrades the database when it opens it, and older versions of the app can't
 open it after that. A copy from before the upgrade stays in the same folder, named after
 the version it had, such as `db_BEFORE_UPGRADE_1.sqlite`. To go back to the older app,
-close the app and put that copy in the place of `db.sqlite`.
+close the app, move `db.sqlite` out of the folder, and `db.sqlite-wal` and
+`db.sqlite-shm` with it if they are there, then rename the copy to `db.sqlite`. A
+`db.sqlite-wal` left behind would damage the copy.
 
 | Table or view | Contents |
 | --- | --- |
