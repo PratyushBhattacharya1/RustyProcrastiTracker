@@ -9,7 +9,10 @@ publish.workspace = true
 
 [dependencies]
 caseless = "0.2.2"
+serde.workspace = true
+serde_json.workspace = true
 regex = "1"
+csv = "1"
 
 [lints]
 workspace = true

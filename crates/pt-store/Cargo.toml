@@ -11,6 +11,7 @@ publish.workspace = true
 pt-core.workspace = true
 pt-legacy.workspace = true
 rusqlite.workspace = true
+tempfile = "3"
 
 [dev-dependencies]
 pt-gen = { path = "../pt-gen" }

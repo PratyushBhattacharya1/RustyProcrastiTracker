@@ -1,6 +1,7 @@
 //! `pt-db`: inspects, converts and benchmarks ProcrastiTracker databases.
 
 mod bench;
+mod reports;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -13,12 +14,19 @@ pt-db: inspects, converts and benchmarks ProcrastiTracker databases.
 USAGE:
   pt-db import IN.PT OUT.sqlite    convert a C++ database, as the app does on first run
   pt-db export IN.sqlite OUT.PT    write a .PT file the C++ app can load
+  pt-db export-csv IN OUT.csv [FILTERS]       write one row per path
+  pt-db export-tags-csv IN OUT.csv [FILTERS]  write daily active seconds by tag
+  pt-db export-json IN OUT.json [FILTERS]     write the tree and selected day records
   pt-db stats FILE...              node and day counts of .PT or SQLite databases
   pt-db check FILE.sqlite          integrity check, and whether loading needs repairs
   pt-db bench FILE.PT... [--runs N] [--warmup N] [--out FILE.md]
                                    time the Rust data layer against these databases
 
-Output never includes names from the database (window titles, sites), only counts.
+FILTERS:
+  --from YYYY-MM-DD  --through YYYY-MM-DD  --text TEXT  --program NAME
+  --include-tag NAME  --exclude-tag NAME  --exclude-hidden
+
+Reports contain names from the database. Console output contains only counts or status.
 ";
 
 fn main() -> ExitCode {
@@ -26,6 +34,9 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("import") => import(&args[1..]),
         Some("export") => export(&args[1..]),
+        Some("export-csv") => reports::run(&args[1..], reports::Format::PathsCsv),
+        Some("export-tags-csv") => reports::run(&args[1..], reports::Format::TagsCsv),
+        Some("export-json") => reports::run(&args[1..], reports::Format::TreeJson),
         Some("stats") => stats(&args[1..]),
         Some("check") => check(&args[1..]),
         Some("bench") => bench::run(&args[1..]),

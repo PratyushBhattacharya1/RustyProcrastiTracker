@@ -292,6 +292,23 @@ try {
     Save-Export 0x4546 'Save Exported Database View As...' $sqlite # EF
     Run-Tool $python @($dbScript, 'export', $sqlite)
 
+    Write-Host 'Export CSV and JSON from Statistics and pt-db'
+    $pathsCsv = Join-Path $scratch 'paths.csv'
+    $tagsCsv = Join-Path $scratch 'tags.csv'
+    $treeJson = Join-Path $scratch 'tree.json'
+    Save-Export 0x4543 'Save Path CSV As...' $pathsCsv # EC
+    Save-Export 0x4554 'Save Daily Tag CSV As...' $tagsCsv # ET
+    Save-Export 0x454A 'Save Activity JSON As...' $treeJson # EJ
+    Run-Tool $python @($dbScript, 'reports', $pathsCsv, $tagsCsv, $treeJson)
+    [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
+    $scriptPaths = Join-Path $scratch 'scripted-paths.csv'
+    $scriptTags = Join-Path $scratch 'scripted-tags.csv'
+    $scriptTree = Join-Path $scratch 'scripted-tree.json'
+    Run-Tool $dbTool @('export-csv', $db, $scriptPaths, '--text', $search)
+    Run-Tool $dbTool @('export-tags-csv', $db, $scriptTags, '--text', $search)
+    Run-Tool $dbTool @('export-json', $db, $scriptTree, '--text', $search)
+    Run-Tool $python @($dbScript, 'reports', $scriptPaths, $scriptTags, $scriptTree)
+
     Write-Host 'Merge a .PT file and a SQLite file from the open dialog'
     foreach ($path in @($mergePt, $mergeSqlite)) {
         [Ui]::Post($main, [Ui]::Command, 0x4D44, [IntPtr]::Zero) # MD

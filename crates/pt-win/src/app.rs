@@ -128,9 +128,10 @@ impl App {
     /// folder, which the first run imported. Merging one of them in would count its time
     /// twice, and writing an export over one would lose what it holds.
     pub fn is_own_database(&self, path: &Path) -> bool {
-        let Ok(path) = path.canonicalize() else {
-            return false;
-        };
+        let existing = path.canonicalize().ok();
+        let parent = path.parent().and_then(|parent| parent.canonicalize().ok());
+        let data_dir = self.data_dir.canonicalize().ok();
+        let same_folder = parent.is_some() && parent == data_dir;
         let own = self.data_dir.join(pt_store::DB_FILE);
         let open = ["", "-journal", "-wal", "-shm"].map(|suffix| {
             let mut name = own.clone().into_os_string();
@@ -138,9 +139,13 @@ impl App {
             PathBuf::from(name)
         });
         let imported = self.data_dir.join(pt_store::LEGACY_FILE);
-        open.iter()
-            .chain([&imported])
-            .any(|name| name.canonicalize().is_ok_and(|p| p == path))
+        open.iter().chain([&imported]).any(|name| {
+            let alias = existing.as_ref().is_some_and(|path| {
+                name.canonicalize()
+                    .is_ok_and(|protected| &protected == path)
+            });
+            alias || (same_folder && same_database_name(path, name))
+        })
     }
 
     /// The sample timer fired: save if it is time, and ask for a sample.
@@ -479,6 +484,21 @@ pub fn show_warnings(window: HWND) {
     }
 }
 
+fn same_database_name(candidate: &Path, reserved: &Path) -> bool {
+    candidate
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            reserved
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|reserved| {
+                    name.trim_end_matches([' ', '.'])
+                        .eq_ignore_ascii_case(reserved)
+                })
+        })
+}
+
 /// Starts the app, runs it until it exits, and saves.
 pub fn run() -> ExitCode {
     std::panic::set_hook(Box::new(|info| {
@@ -662,8 +682,16 @@ impl Drop for OnlyCopy {
 }
 
 #[cfg(test)]
-mod pause_tests {
-    use super::Pause;
+mod tests {
+    use super::{Path, Pause, same_database_name};
+
+    #[test]
+    fn reserved_database_names_match_before_the_file_exists() {
+        let reserved = Path::new("db.sqlite-wal");
+        assert!(same_database_name(Path::new("DB.SQLITE-WAL"), reserved));
+        assert!(same_database_name(Path::new("db.sqlite-wal."), reserved));
+        assert!(!same_database_name(Path::new("db.sqlite.csv"), reserved));
+    }
 
     #[test]
     fn timed_pauses_end_at_the_deadline_and_manual_pauses_remain() {

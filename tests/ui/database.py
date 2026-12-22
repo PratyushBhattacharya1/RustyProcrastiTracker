@@ -1,5 +1,7 @@
 """Seed and check disposable databases for the Windows UI tests."""
 
+import csv
+import json
 import sqlite3
 import sys
 from contextlib import closing
@@ -53,6 +55,29 @@ def seed(db):
 
 def main():
     action, filename, *args = sys.argv[1:]
+    if action == "reports":
+        filenames = [filename, *args]
+        with Path(filenames[0]).open(encoding="utf-8", newline="") as file:
+            paths = list(csv.DictReader(file))
+        with Path(filenames[1]).open(encoding="utf-8", newline="") as file:
+            tags = list(csv.DictReader(file))
+        tree = json.loads(Path(filenames[2]).read_text(encoding="utf-8"))
+        if [(row["path"], row["tag"], row["active_seconds"]) for row in paths] != [
+            ("UI fixture СЕБЕ", "UI custom tag", "600")
+        ]:
+            raise SystemExit("Path CSV did not preserve the filtered view")
+        if [(row["date"], row["tag"], row["active_seconds"]) for row in tags] != [
+            ("2020-01-02", "UI custom tag", "600")
+        ]:
+            raise SystemExit("Daily tag CSV did not preserve the filtered view")
+        nodes = tree["nodes"]
+        if (len(nodes) != 2 or nodes[1]["name"] != "UI fixture СЕБЕ"
+                or nodes[1]["parent"] != nodes[0]["id"]
+                or nodes[1]["days"][0]["active_seconds"] != 600):
+            raise SystemExit("JSON did not preserve the filtered tree")
+        if "tracking_rules" in tree:
+            raise SystemExit("JSON disclosed private tracking rules")
+        return
     path = Path(filename)
     with closing(sqlite3.connect(path.as_uri() + "?mode=" + (
         "rw" if action == "seed" else "ro"
