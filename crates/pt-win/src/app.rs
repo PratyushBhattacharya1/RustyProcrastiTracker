@@ -10,6 +10,9 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use std::sync::Arc;
+
+use pt_core::idle_tail::IdleTail;
 use pt_core::rules::{Rule, Rules};
 use pt_core::track::{self, AWAY_OTHER, AwayAction, Hit, SaveSchedule};
 use pt_core::{Database, Date, Settings};
@@ -52,7 +55,8 @@ pub struct App {
     /// The sample timer's interval, which each sample counts for.
     sample_seconds: u32,
     sampler: Sampler,
-    tracking_rules: Option<Rules>,
+    tracking_rules: Option<Arc<Rules>>,
+    idle_tail: IdleTail<PendingSample>,
     hooks: HookThread,
     /// The last day this run made sure there is a daily backup for.
     backed_up: Option<Date>,
@@ -62,6 +66,12 @@ pub struct App {
     save_failing: bool,
     /// When the hooks were last put back in because they missed input.
     hooks_reinstalled_ms: u64,
+}
+
+struct PendingSample {
+    text: String,
+    at: track::LocalTime,
+    hit: Hit,
 }
 
 /// How much newer than the hooks' last input the system's may be before the hooks
@@ -127,7 +137,8 @@ impl App {
         // Normally taken when the sampler's message arrives; this catches one whose
         // message got lost, which would otherwise stop sampling for good.
         self.take_observations();
-        self.sampler.request(&self.db.settings);
+        self.sampler
+            .request(&self.db.settings, self.tracking_rules.as_ref());
     }
 
     /// Windows removes a low-level hook whose callback is too slow, for example on a
@@ -152,7 +163,12 @@ impl App {
 
     /// The sampler answered.
     pub fn take_observations(&mut self) {
+        if self.db.settings.discard_idle_tail {
+            self.resolve_idle_tail();
+        }
+        let mut received = false;
         while let Some(seen) = self.sampler.take() {
+            received = true;
             match seen {
                 Observation::Nothing => {}
                 Observation::Idle => {
@@ -164,26 +180,54 @@ impl App {
                     site,
                     title,
                     idle_seconds,
+                    activity_ms,
+                    input,
                     at,
                 } => {
                     let hit = Hit::Sample {
                         seconds: self.sample_seconds,
                         idle_seconds,
-                        input: ACTIVITY.take_input(),
+                        input,
                     };
-                    if let Some(rules) = &self.tracking_rules {
-                        let _ = track::record_foreground(
-                            &mut self.db,
-                            rules,
-                            &program,
-                            &site,
-                            &title,
-                            at,
-                            hit,
-                        );
+                    let Some(text) = self
+                        .tracking_rules
+                        .as_deref()
+                        .and_then(|rules| track::foreground_text(rules, &program, &site, &title))
+                    else {
+                        continue;
+                    };
+                    let sample = PendingSample { text, at, hit };
+                    let confirmed = if self.db.settings.discard_idle_tail && idle_seconds > 0 {
+                        self.resolve_idle_tail();
+                        self.idle_tail.hold(sample, activity_ms)
+                    } else {
+                        Some(sample)
+                    };
+                    if let Some(sample) = confirmed {
+                        self.record_sample(sample);
                     }
                 }
             }
+        }
+        if received && self.db.settings.discard_idle_tail {
+            self.resolve_idle_tail();
+            self.idle_tail.prune_old_epochs();
+        }
+    }
+
+    fn record_sample(&mut self, sample: PendingSample) {
+        if let Some(rules) = &self.tracking_rules {
+            track::record_tagged(&mut self.db, rules, &sample.text, sample.at, sample.hit);
+        }
+    }
+
+    fn resolve_idle_tail(&mut self) {
+        let (now_ms, activity_ms, expired) = ACTIVITY.activity_snapshot();
+        let confirmed =
+            self.idle_tail
+                .advance(now_ms, activity_ms, self.db.settings.idle_seconds, expired);
+        for sample in confirmed {
+            self.record_sample(sample);
         }
     }
 
@@ -205,8 +249,14 @@ impl App {
             compiled.tag_existing(&mut self.db.tree, tag_count);
         }
         if self.db.settings.rules != rules || tag_existing {
+            if self.db.settings.rules != rules {
+                // Resolve confirmed data under the old rules. The remaining titles
+                // may be excluded by the new rules, so discard them.
+                self.resolve_idle_tail();
+                self.idle_tail.take();
+            }
             self.db.settings.rules = rules;
-            self.tracking_rules = Some(compiled);
+            self.tracking_rules = Some(Arc::new(compiled));
             self.save();
         }
     }
@@ -216,7 +266,7 @@ impl App {
         if !self.db.remove_tag(index) {
             return false;
         }
-        self.tracking_rules = Rules::compile(&self.db.settings.rules).ok();
+        self.tracking_rules = Rules::compile(&self.db.settings.rules).ok().map(Arc::new);
         true
     }
 
@@ -234,6 +284,15 @@ impl App {
         match name {
             "sample_seconds" => self.start_sample_timer(),
             "idle_seconds" => ACTIVITY.set_idle_seconds(value),
+            "discard_idle_tail" if value == 0 => {
+                self.resolve_idle_tail();
+                ACTIVITY.set_retain_expired(false);
+                for sample in self.idle_tail.take() {
+                    self.record_sample(sample);
+                }
+                self.idle_tail = IdleTail::default();
+            }
+            "discard_idle_tail" => ACTIVITY.set_retain_expired(true),
             _ => {}
         }
     }
@@ -276,6 +335,9 @@ impl App {
     /// of every run, so a restart costs it a copy of the whole database; here a backup
     /// already made that day is kept.
     fn try_save(&mut self) -> Result<(), pt_store::Error> {
+        if self.db.settings.discard_idle_tail {
+            self.resolve_idle_tail();
+        }
         self.schedule.saved(tick_ms());
         if !self.store.has_unsaved(&self.db) {
             return Ok(());
@@ -393,7 +455,11 @@ pub fn run() -> ExitCode {
     let Some(Opened { store, db, .. }) = open_database(&config.data_dir) else {
         return abandon(None);
     };
-    ACTIVITY.start(window, db.settings.idle_seconds);
+    ACTIVITY.start(
+        window,
+        db.settings.idle_seconds,
+        db.settings.discard_idle_tail,
+    );
     let hooks = match HookThread::start() {
         Ok(hooks) => hooks,
         Err(e) => return abandon(Some(&e)),
@@ -403,7 +469,7 @@ pub fn run() -> ExitCode {
         Err(e) => return abandon(Some(&e)),
     };
     let tracking_rules = match Rules::compile(&db.settings.rules) {
-        Ok(rules) => Some(rules),
+        Ok(rules) => Some(Arc::new(rules)),
         Err(error) => {
             message(
                 Some(window),
@@ -422,6 +488,7 @@ pub fn run() -> ExitCode {
         sample_seconds: 0,
         sampler,
         tracking_rules,
+        idle_tail: IdleTail::default(),
         hooks,
         backed_up: None,
         warnings: Vec::new(),

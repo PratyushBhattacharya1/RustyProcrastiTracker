@@ -2,18 +2,19 @@
 //!
 //! Low-level keyboard and mouse hooks see every input event in the session. They run on
 //! a thread of their own, which must keep pumping messages for them to be called, and
-//! only touch the atomics in [`ACTIVITY`]: Windows quietly removes a low-level hook
+//! only update counters and the input clock in [`ACTIVITY`]. Windows quietly removes a low-level hook
 //! whose callback takes too long. The game controller poller reports through the same
 //! [`Activity::input`].
 //!
 //! This is `src/IdleTracker.cpp` and `CheckAway` in `src/away.h` of the C++ app.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use pt_core::idle_tail::IdleClock;
 use pt_core::track::RawInput;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -32,7 +33,7 @@ use crate::window::WM_AWAY;
 pub static ACTIVITY: Activity = Activity::new();
 
 pub struct Activity {
-    last_input_ms: AtomicU64,
+    clock: Mutex<Option<IdleClock>>,
     key_events: AtomicU32,
     left_clicks: AtomicU32,
     right_clicks: AtomicU32,
@@ -46,7 +47,7 @@ pub struct Activity {
 impl Activity {
     const fn new() -> Activity {
         Activity {
-            last_input_ms: AtomicU64::new(0),
+            clock: Mutex::new(None),
             key_events: AtomicU32::new(0),
             left_clicks: AtomicU32::new(0),
             right_clicks: AtomicU32::new(0),
@@ -58,8 +59,8 @@ impl Activity {
 
     /// Starts counting: input counts as just now, and the user coming back after more
     /// than `idle_seconds` posts [`WM_AWAY`] to `notify`.
-    pub fn start(&self, notify: HWND, idle_seconds: u32) {
-        self.last_input_ms.store(tick_ms(), Relaxed);
+    pub fn start(&self, notify: HWND, idle_seconds: u32, retain_expired: bool) {
+        self.with_clock(|clock| clock.start(tick_ms(), retain_expired));
         self.idle_seconds.store(idle_seconds, Relaxed);
         self.notify.store(notify.0 as usize, Relaxed);
     }
@@ -72,9 +73,8 @@ impl Activity {
     /// setting ago, tells the main window how long the pause was, which decides whether
     /// it counts as away time. An event older than the last one changes nothing.
     pub fn input(&self, now_ms: u64) {
-        let before = self.last_input_ms.fetch_max(now_ms, Relaxed);
-        let pause = u32::try_from(now_ms.saturating_sub(before) / 1000).unwrap_or(u32::MAX);
-        if pause > self.idle_seconds.load(Relaxed) {
+        let limit = self.idle_seconds.load(Relaxed);
+        if let Some(pause) = self.with_clock(|clock| clock.input(now_ms, limit)) {
             let window = self.notify.load(Relaxed);
             if window != 0 {
                 // SAFETY: posting only queues a message; if the window is gone, it fails.
@@ -90,14 +90,33 @@ impl Activity {
         }
     }
 
-    /// Milliseconds since the last input.
-    pub fn since_input_ms(&self, now_ms: u64) -> u64 {
-        now_ms.saturating_sub(self.last_input_ms.load(Relaxed))
+    /// The hook and sampler take this lock only to update timestamps and move
+    /// expired epochs. No window calls or registry reads take place under it.
+    fn with_clock<T>(&self, f: impl FnOnce(&mut IdleClock) -> T) -> T {
+        let mut clock = self.clock.lock().unwrap_or_else(|error| error.into_inner());
+        f(clock.get_or_insert_with(IdleClock::default))
     }
 
-    /// When the last input was, on the [`tick_ms`] clock.
+    pub fn continuous(&self, now_ms: u64, sample_seconds: u32, active: bool) {
+        let limit = self.idle_seconds.load(Relaxed);
+        self.with_clock(|clock| clock.continuous(now_ms, sample_seconds, limit, active));
+    }
+
+    pub fn activity_snapshot(&self) -> (u64, u64, Vec<u64>) {
+        self.with_clock(|clock| (tick_ms(), clock.activity_ms(), clock.take_expired()))
+    }
+
+    pub fn activity_ms(&self) -> u64 {
+        self.with_clock(|clock| clock.activity_ms())
+    }
+
+    pub fn set_retain_expired(&self, retain: bool) {
+        self.with_clock(|clock| clock.set_retain_expired(retain));
+    }
+
+    /// When the last real input was, on the tick clock.
     pub fn last_input_ms(&self) -> u64 {
-        self.last_input_ms.load(Relaxed)
+        self.with_clock(|clock| clock.last_input_ms())
     }
 
     /// The input counted since the last call, resetting the counts.

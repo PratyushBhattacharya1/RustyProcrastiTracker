@@ -141,6 +141,8 @@ fn settings_from_legacy(legacy: &pt_legacy::Database, report: &mut ImportReport)
         controller_polls_per_second: p(pref::XINPUT_FREQUENCY),
         controller_counts_as_input: p(pref::XINPUT) != 0,
         fullscreen_counts_as_input: p(pref::FOREGROUND_FULLSCREEN) != 0,
+        capture_counts_as_input: false,
+        discard_idle_tail: false,
         away_auto_minutes: p(pref::AWAY_AUTO),
         day_start_hour: p(pref::DAY_START),
         // The file stores seconds; the C++ app keeps (and shows) whole minutes.

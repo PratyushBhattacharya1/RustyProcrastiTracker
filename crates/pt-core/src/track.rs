@@ -141,12 +141,20 @@ pub fn record_foreground(
     at: LocalTime,
     hit: Hit,
 ) -> Option<NodeId> {
+    let text = foreground_text(rules, program, site, title)?;
+    Some(record_tagged(db, rules, &text, at, hit))
+}
+
+/// Applies exclusions and title rewrites before building the recorded text.
+pub fn foreground_text(
+    rules: &crate::rules::Rules,
+    program: &str,
+    site: &str,
+    title: &str,
+) -> Option<String> {
     let title = rules.title(program, title)?;
     let text = sample_text(program, site, &title);
-    if text.is_empty() {
-        return None;
-    }
-    Some(record_tagged(db, rules, &text, at, hit))
+    (!text.is_empty()).then_some(text)
 }
 
 /// Records time and tags any newly created nodes on its path.

@@ -124,6 +124,10 @@ pub struct Settings {
     pub controller_counts_as_input: bool,
     /// Whether a fullscreen foreground window counts as activity (videos, games).
     pub fullscreen_counts_as_input: bool,
+    /// Whether a camera or microphone in use keeps tracking active.
+    pub capture_counts_as_input: bool,
+    /// Whether to discard the time since the last activity if it leads to idle.
+    pub discard_idle_tail: bool,
     /// Away periods shorter than this many minutes are recorded as "Away : Other"
     /// without asking; 0 turns it off (0-9999).
     pub away_auto_minutes: u32,
@@ -151,6 +155,8 @@ impl Default for Settings {
             controller_polls_per_second: 5,
             controller_counts_as_input: false,
             fullscreen_counts_as_input: true,
+            capture_counts_as_input: false,
+            discard_idle_tail: false,
             away_auto_minutes: 0,
             day_start_hour: 0,
             min_filter_minutes: 0,
@@ -163,7 +169,7 @@ impl Default for Settings {
 
 /// Names of the numeric settings, as [`Settings::values`] and [`Settings::set_value`]
 /// use them. Storage keys settings by these names, so they must never change.
-pub const SETTING_NAMES: [&str; 13] = [
+pub const SETTING_NAMES: [&str; 15] = [
     "sample_seconds",
     "idle_seconds",
     "semi_idle_seconds",
@@ -177,6 +183,8 @@ pub const SETTING_NAMES: [&str; 13] = [
     "day_start_hour",
     "min_filter_minutes",
     "fold_level",
+    "capture_counts_as_input",
+    "discard_idle_tail",
 ];
 
 /// The smallest and largest value of each setting in [`SETTING_NAMES`], as the C++ app's
@@ -196,6 +204,8 @@ pub const SETTING_RANGES: [(u32, u32); SETTING_NAMES.len()] = [
     (0, 23),
     (0, 60 * 24),
     (1, 5),
+    (0, 1),
+    (0, 1),
 ];
 
 impl Settings {
@@ -237,6 +247,8 @@ impl Settings {
             self.day_start_hour,
             self.min_filter_minutes,
             self.fold_level,
+            u32::from(self.capture_counts_as_input),
+            u32::from(self.discard_idle_tail),
         ];
         std::array::from_fn(|i| (SETTING_NAMES[i], v[i]))
     }
@@ -264,6 +276,14 @@ impl Settings {
             "day_start_hour" => &mut self.day_start_hour,
             "min_filter_minutes" => &mut self.min_filter_minutes,
             "fold_level" => &mut self.fold_level,
+            "capture_counts_as_input" => {
+                self.capture_counts_as_input = value != 0;
+                return true;
+            }
+            "discard_idle_tail" => {
+                self.discard_idle_tail = value != 0;
+                return true;
+            }
             _ => return false,
         };
         *field = value;
