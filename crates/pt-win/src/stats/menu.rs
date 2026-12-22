@@ -1,5 +1,6 @@
 //! The Edit menu, tree shortcuts, and actions on the selected nodes.
 
+use pt_core::limits::Target;
 use pt_core::stats::edit;
 use pt_core::{NodeId, Tree};
 use windows::Win32::Foundation::HWND;
@@ -29,6 +30,7 @@ const MENU_UNHIDE: u16 = u16::from_be_bytes(*b"UH");
 const MENU_MERGE_SUBSTRING: u16 = u16::from_be_bytes(*b"MS");
 const MENU_MERGE: u16 = u16::from_be_bytes(*b"MG");
 const MENU_DELETE: u16 = u16::from_be_bytes(*b"DL");
+const MENU_LIMIT: u16 = u16::from_be_bytes(*b"LI");
 
 fn message_box(owner: HWND, text: &str, title: &str, style: MESSAGEBOX_STYLE) -> i32 {
     // SAFETY: both strings outlive the call.
@@ -53,6 +55,7 @@ pub(super) fn create_edit_menu(dialog: HWND) -> Option<TrackingTip> {
             (Some(MENU_SELECT_ALL), w!("Select &All\tCtrl+A")),
             (None, PCWSTR::null()),
             (Some(MENU_APPLY_TAG), w!("Apply &Tag to Nodes\tT")),
+            (Some(MENU_LIMIT), w!("Set Daily &Limit...")),
             (Some(MENU_OVERRIDE), w!("Manual &Override...\tCtrl+C")),
             (
                 Some(MENU_RANGE_OVERRIDE),
@@ -103,6 +106,10 @@ pub(super) fn menu_tip(id: u16) -> Option<&'static str> {
             "Gives every selected node the tag that is highlighted in the tag list below.\r\n\
              Warning: irreversible, the tags it replaces are not remembered."
         }
+        MENU_LIMIT => {
+            "Asks for a time to spend a day on each selected node, with everything below it. A \
+             notification tells you when it is reached."
+        }
         MENU_OVERRIDE => {
             "Scales the time recorded on every selected node by a percentage, for correcting \
              time that was tracked wrongly.\r\nWarning: irreversible."
@@ -140,6 +147,7 @@ pub(super) fn command(dialog: HWND, id: u16) -> bool {
         MENU_SELECT_ALL => {
             with(Stats::select_all);
         }
+        MENU_LIMIT => limit_selection(dialog),
         MENU_OVERRIDE => scale_selection(dialog),
         MENU_RANGE_OVERRIDE => edit_in_range(dialog, false),
         MENU_RANGE_DELETE => edit_in_range(dialog, true),
@@ -186,6 +194,23 @@ pub(super) fn apply_tag_index(tag: usize) {
     if app::with(|app| tag < app.settings().tags.len()) == Some(true) {
         edit_selection(|tree, nodes| edit::apply_tag(tree, nodes, tag));
     }
+}
+
+pub(super) fn limit_selection(dialog: HWND) {
+    let Some(nodes) = live_selection() else {
+        return;
+    };
+    if nodes.is_empty() {
+        message_box(
+            dialog,
+            "This sets a daily limit on the selected nodes, so it needs a selection to work on.",
+            "Set Daily Limit",
+            MB_OK | MB_ICONEXCLAMATION,
+        );
+        return;
+    }
+    let targets: Vec<Target> = nodes.into_iter().map(Target::Node).collect();
+    crate::limits::ask(dialog, &targets);
 }
 
 fn scale_selection(dialog: HWND) {

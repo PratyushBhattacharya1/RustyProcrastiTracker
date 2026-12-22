@@ -102,23 +102,41 @@ pub fn name(db: &Database, target: Target) -> String {
     }
 }
 
+/// The [`name`], cut to `max` characters.
+pub fn short_name(db: &Database, target: Target, max: usize) -> String {
+    let mut name = name(db, target);
+    if let Some((end, _)) = name.char_indices().nth(max) {
+        name.truncate(end);
+        name.push('…');
+    }
+    name
+}
+
+/// The limit on `target` in minutes, or 0 without one.
+pub fn minutes(db: &Database, target: Target) -> u16 {
+    match target {
+        Target::Tag(slot) => db.settings.tags.get(slot).map_or(0, |tag| tag.daily_limit),
+        Target::Node(id) => db.tree.get(id).map_or(0, |node| node.daily_limit()),
+    }
+}
+
 /// Sets a limit in minutes; 0 removes it. Returns whether that changed anything.
 pub fn set(db: &mut Database, target: Target, minutes: u16) -> bool {
-    let minutes = minutes.min(MAX_DAILY_LIMIT);
+    let before = self::minutes(db, target);
+    let limit = minutes.min(MAX_DAILY_LIMIT);
     match target {
         Target::Tag(slot) => {
-            let tag = db.settings.tags.get_mut(slot);
-            tag.is_some_and(|tag| std::mem::replace(&mut tag.daily_limit, minutes) != minutes)
+            if let Some(tag) = db.settings.tags.get_mut(slot) {
+                tag.daily_limit = limit;
+            }
         }
         Target::Node(id) => {
-            let current = db.tree.get(id).map(|node| node.daily_limit());
-            db.tree
-                .get(id)
-                .is_some()
-                .then(|| db.tree.set_daily_limit(id, minutes));
-            current.is_some_and(|current| current != minutes)
+            if db.tree.get(id).is_some() {
+                db.tree.set_daily_limit(id, limit);
+            }
         }
     }
+    self::minutes(db, target) != before
 }
 
 /// Reads a limit as typed: minutes such as `90`, or hours and minutes such as `1:30`.
@@ -144,11 +162,7 @@ const MAX_NAME: usize = 80;
 /// The notification about limits that were just reached: a line for each.
 pub fn announcement(db: &Database, reached: &[Limit]) -> String {
     let line = |limit: &Limit| {
-        let mut name = name(db, limit.target);
-        if let Some((end, _)) = name.char_indices().nth(MAX_NAME) {
-            name.truncate(end);
-            name.push('…');
-        }
+        let name = short_name(db, limit.target, MAX_NAME);
         format!("{name}: {} today", format_duration(limit.used_seconds, 2))
     };
     let lines: Vec<String> = reached.iter().map(line).collect();
@@ -290,7 +304,7 @@ mod tests {
         set(&mut db, Target::Node(editor), 10);
         set(&mut db, Target::Node(chrome), 21);
         let mut watch = Watch::new(&db, date(TODAY));
-        let mut record = |watch: &mut Watch, db: &mut Database, id, on: &str, seconds| {
+        let record = |watch: &mut Watch, db: &mut Database, id, on: &str, seconds| {
             db.tree.add_day(id, day(on, 0, seconds));
             let reached = watch.recorded(db, date(on), seconds);
             reached.iter().map(|l| l.target).collect::<Vec<_>>()

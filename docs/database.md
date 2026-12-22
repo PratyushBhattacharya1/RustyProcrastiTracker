@@ -7,7 +7,7 @@ If you copy a running database, use a SQLite backup tool or close the app first.
 The `db.sqlite-wal` file can hold changes that have yet to reach the main file.
 
 The application ID is `0x50544442` (`PTDB`). `PRAGMA user_version` reports the
-storage schema version. The current version is 6.
+storage schema version. The current version is 7.
 
 A newer app upgrades the database when it opens it, and older versions of the app can't
 open it after that. A copy from before the upgrade stays in the same folder, named after
@@ -18,10 +18,10 @@ close the app, move `db.sqlite` out of the folder, and `db.sqlite-wal` and
 
 | Table or view | Contents |
 | --- | --- |
-| `nodes` | One node per row. `id` is its persistent identifier. `parent` points to another node, or is NULL for the root. `name` is the local name and `hidden` is a flag. `tag = 0` inherits the nearest assigned ancestor tag. |
+| `nodes` | One node per row. `id` is its persistent identifier. `parent` points to another node, or is NULL for the root. `name` is the local name and `hidden` is a flag. `tag = 0` inherits the nearest assigned ancestor tag. `daily_limit` is in minutes, and 0 is no limit. |
 | `days` | One row per node and date, keyed by `(node, day)`. `day` is the integer YYYYMMDD. `first_minute` counts from the configured start of the tracking day. Activity, semi-idle time, key presses, left and right clicks, and wheel notches are stored separately. |
 | `intervals` | When a node was in front, keyed by `(day, node, start)`. `start` is in seconds since 1970-01-01 00:00 on the local clock, not UTC. `day` is that of the `days` row the time counts towards, which can differ from the calendar date. |
-| `tags` | Tag slots, display names, and RGB colors in `#rrggbb` format. Slot 0 supplies the fallback label. |
+| `tags` | Tag slots, display names, and RGB colors in `#rrggbb` format. Slot 0 supplies the fallback label. `daily_limit` is as in `nodes`. |
 | `settings` | Numeric preferences keyed by name. Booleans are 0 or 1. |
 | `tracking_rules` | Private rules in `position` order. Each row has a kind and pattern. Rewrites also have a replacement. Auto-tag rules refer to a tag slot. |
 | `meta` | Text keys that describe the file's creation or import. |

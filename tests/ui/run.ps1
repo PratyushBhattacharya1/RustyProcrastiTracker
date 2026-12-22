@@ -114,6 +114,20 @@ function Save-Screenshot([IntPtr]$Window, [string]$Name) {
     finally { $bitmap.Dispose() }
 }
 
+# Pictures of the whole desktop, notifications included, are for CI's empty desktop only.
+function Save-DesktopScreenshot([string]$Name) {
+    if (-not $ScreenshotDir -or -not $env:CI) { return }
+    $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bitmap = [Drawing.Bitmap]::new($screen.Width, $screen.Height)
+    try {
+        $graphics = [Drawing.Graphics]::FromImage($bitmap)
+        $graphics.CopyFromScreen($screen.Location, [Drawing.Point]::Empty, $screen.Size)
+        $graphics.Dispose()
+        $bitmap.Save((Join-Path (Resolve-Path -LiteralPath $ScreenshotDir).Path "$Name.png"))
+    }
+    finally { $bitmap.Dispose() }
+}
+
 # These use the open Statistics window's $stats, $tree, $tabs, $graph and $restore.
 function Get-GraphPeriod {
     [Ui]::Send((Find-Control $stats 1044), 0x0147, 0, [IntPtr]::Zero).ToInt32() # CB_GETCURSEL
@@ -442,6 +456,46 @@ try {
     [void](Wait-For 'the Statistics tree to show' { [Ui]::IsWindowVisible($tree) })
     [void](Wait-For 'the text filter to apply to All Time' {
         [Ui]::VisibleTreeRows($tree, $visible) -eq 1 -and [Ui]::VisibleTreeRows($tree, $filtered) -eq 0
+    })
+
+    Write-Host 'Set, list, change and remove a daily limit'
+    $limited = 'UI fixture this day'
+    [Ui]::Text((Find-Control $stats 1019), '')
+    [void](Wait-For 'a row to set a limit on' { [Ui]::SelectTreeRow($tree, $limited) })
+    [Ui]::Post($stats, [Ui]::Command, 0x4C49, [IntPtr]::Zero) # LI
+    $question = Find-Window '#32770' 'Daily Limit'
+    [Ui]::Text((Find-Control $question 1048), '0:01')
+    Save-Screenshot $question 'limit-question'
+    [Ui]::Post($question, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $question
+    # The row has 10 minutes today, so the next sample announces the limit.
+    if ($env:CI) { Start-Sleep -Seconds 3 }
+    Save-DesktopScreenshot 'limit-notification'
+    [Ui]::Post($main, [Ui]::Command, 0x444C, [IntPtr]::Zero) # DL
+    $limits = Find-Window '#32770' 'Daily Limits'
+    $limitRows = Find-Control $limits 1090
+    if ([Ui]::Send($limitRows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -ne 1) { # LVM_GETITEMCOUNT
+        throw 'The list did not show the one limit'
+    }
+    Save-Screenshot $limits 'limits'
+    [Ui]::Post((Find-Control $limits 1091), [Ui]::Click, 0, [IntPtr]::Zero) # Change
+    $question = Find-Window '#32770' 'Daily Limit'
+    if ([Ui]::ReadText((Find-Control $question 1048)) -ne '1') { throw 'The question did not start from the limit' }
+    [Ui]::Text((Find-Control $question 1048), '90')
+    [Ui]::Post($question, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $question
+    [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
+    Run-Tool $python @($dbScript, 'limits', $db, $limited, '90')
+    [Ui]::Post((Find-Control $limits 1092), [Ui]::Click, 0, [IntPtr]::Zero) # Remove
+    [void](Wait-For 'the limit to leave the list' {
+        [Ui]::Send($limitRows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -eq 0
+    })
+    if ([Ui]::IsWindowEnabled((Find-Control $limits 1092))) { throw 'Remove stayed on with nothing to remove' }
+    [Ui]::Post($limits, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $limits
+    [Ui]::Text((Find-Control $stats 1019), $search)
+    [void](Wait-For 'the text filter to apply again' {
+        [Ui]::VisibleTreeRows($tree, $visible) -eq 1 -and [Ui]::VisibleTreeRows($tree, $limited) -eq 0
     })
     [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
     Close-Wait $stats

@@ -380,9 +380,13 @@ const MAX_READERS: usize = 4;
 fn load_all(conn: &Connection, uri: Option<&str>) -> Result<(Database, LoadReport, bool), Error> {
     let mut report = LoadReport::default();
     let (settings, slots, complete) = load_settings(conn)?;
+    let limit_column = schema::limit_column(conn)?;
     let root = conn
         .query_row(
-            "SELECT id, name, tag, hidden FROM nodes WHERE parent IS NULL ORDER BY id LIMIT 1",
+            &format!(
+                "SELECT id, name, tag, hidden, {limit_column}
+                 FROM nodes WHERE parent IS NULL ORDER BY id LIMIT 1"
+            ),
             [],
             |r| {
                 Ok((
@@ -390,14 +394,16 @@ fn load_all(conn: &Connection, uri: Option<&str>) -> Result<(Database, LoadRepor
                     r.get::<_, String>(1)?,
                     r.get::<_, i64>(2)?,
                     r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
                 ))
             },
         )
         .optional()?;
     let (mut builder, root_id) = match root {
-        Some((root_id, root_name, root_tag, root_hidden)) => {
+        Some((root_id, root_name, root_tag, root_hidden, root_limit)) => {
             let mut builder = TreeBuilder::new(key(root_id)?, &root_name, false);
             builder.root_flags(tag(root_tag), root_hidden != 0);
+            builder.daily_limit(key(root_id)?, daily_limit(root_limit));
             (builder, Some(root_id))
         }
         None => {
@@ -474,12 +480,20 @@ fn load_all(conn: &Connection, uri: Option<&str>) -> Result<(Database, LoadRepor
     Ok((Database { settings, tree }, report, complete))
 }
 
+/// A stored daily limit, brought into range.
+fn daily_limit(raw: i64) -> u16 {
+    raw.clamp(0, pt_core::limits::MAX_DAILY_LIMIT.into()) as u16
+}
+
 fn read_nodes(
     conn: &Connection,
     root_id: Option<i64>,
     builder: &mut TreeBuilder,
 ) -> Result<(), Error> {
-    let mut stmt = conn.prepare("SELECT id, parent, name, tag, hidden FROM nodes")?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, parent, name, tag, hidden, {} FROM nodes",
+        schema::limit_column(conn)?
+    ))?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         let id: i64 = r.get(0)?;
@@ -498,6 +512,10 @@ fn read_nodes(
             tag(r.get(3)?),
             r.get::<_, i64>(4)? != 0,
         );
+        let limit = daily_limit(r.get(5)?);
+        if limit != 0 {
+            builder.daily_limit(key(id)?, limit);
+        }
     }
     Ok(())
 }
@@ -631,7 +649,10 @@ fn load_settings(conn: &Connection) -> Result<(Settings, Vec<usize>, bool), Erro
     let mut slots = vec![0];
     let mut complete = found == pt_core::SETTING_NAMES.len();
     let mut saw_zero = false;
-    let mut stmt = conn.prepare("SELECT id, name, color FROM tags ORDER BY id")?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, name, color, {} FROM tags ORDER BY id",
+        schema::limit_column(conn)?
+    ))?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         let Ok(id) = usize::try_from(r.get::<_, i64>(0)?) else {
@@ -655,6 +676,7 @@ fn load_settings(conn: &Connection) -> Result<(Settings, Vec<usize>, bool), Erro
         let tag = Tag {
             name: r.get(1)?,
             color,
+            daily_limit: daily_limit(r.get(3)?),
         };
         if id == 0 {
             tags[0] = tag;
@@ -723,12 +745,12 @@ fn load_settings(conn: &Connection) -> Result<(Settings, Vec<usize>, bool), Erro
     Ok((settings, slots, complete && (old || saw_zero)))
 }
 
-const INSERT_NODE: &str =
-    "INSERT INTO nodes (id, parent, name, tag, hidden) VALUES (?1, ?2, ?3, ?4, ?5)";
-const UPSERT_NODE: &str =
-    "INSERT INTO nodes (id, parent, name, tag, hidden) VALUES (?1, ?2, ?3, ?4, ?5)
+const INSERT_NODE: &str = "INSERT INTO nodes (id, parent, name, tag, hidden, daily_limit)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+const UPSERT_NODE: &str = "INSERT INTO nodes (id, parent, name, tag, hidden, daily_limit)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
     ON CONFLICT (id) DO UPDATE SET parent = excluded.parent, name = excluded.name,
-        tag = excluded.tag, hidden = excluded.hidden";
+        tag = excluded.tag, hidden = excluded.hidden, daily_limit = excluded.daily_limit";
 const INSERT_DAY: &str = "INSERT INTO days (node, day, first_minute, active_seconds,
         semi_idle_seconds, keys, left_clicks, right_clicks, scroll_wheel)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
@@ -753,7 +775,8 @@ fn write_node(
         node.name(),
         i64::try_from(node.tag())
             .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?,
-        node.is_hidden()
+        node.is_hidden(),
+        node.daily_limit()
     ])?;
     Ok(())
 }
@@ -889,9 +912,12 @@ fn write_settings(tx: &Transaction<'_>, settings: &Settings) -> rusqlite::Result
         stmt.execute(params![name, value])?;
     }
     tx.execute("DELETE FROM tags", [])?;
-    let mut stmt = tx.prepare_cached("INSERT INTO tags (id, name, color) VALUES (?1, ?2, ?3)")?;
-    for (i, Tag { name, color }) in settings.tags.iter().enumerate() {
-        stmt.execute(params![i as i64, name, color.to_string()])?;
+    let mut stmt = tx.prepare_cached(
+        "INSERT INTO tags (id, name, color, daily_limit) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for (i, tag) in settings.tags.iter().enumerate() {
+        let color = tag.color.to_string();
+        stmt.execute(params![i as i64, tag.name, color, tag.daily_limit])?;
     }
     tx.execute("DELETE FROM tracking_rules", [])?;
     let mut stmt = tx.prepare_cached(

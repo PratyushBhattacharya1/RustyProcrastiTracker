@@ -110,12 +110,13 @@ fn export(args: &[String]) -> Result<(), String> {
     if report != Default::default() {
         println!(
             "export losses: {} days, {} tags, {} shortened tag names, {} tracking rules, \
-             {} intervals",
+             {} intervals, {} daily limits",
             report.skipped_days,
             report.skipped_tags.len(),
             report.shortened_tag_names,
             report.skipped_rules,
-            report.skipped_intervals
+            report.skipped_intervals,
+            report.skipped_limits
         );
     }
     print_shape(output, &db.tree.shape());

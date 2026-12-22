@@ -13,8 +13,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use pt_core::idle_tail::IdleTail;
+use pt_core::limits::{self, Watch};
 use pt_core::rules::{Rule, Rules};
-use pt_core::track::{self, AWAY_OTHER, AwayAction, Hit, SaveSchedule};
+use pt_core::track::{self, AWAY_OTHER, AwayAction, Hit, LocalTime, SaveSchedule};
 use pt_core::{Database, Date, Settings};
 use pt_store::{Opened, Store, backup, open_or_import};
 use windows::Win32::Foundation::{
@@ -58,6 +59,7 @@ pub struct App {
     pause: Option<Pause>,
     tracking_rules: Option<Arc<Rules>>,
     idle_tail: IdleTail<PendingSample>,
+    limits: Watch,
     hooks: HookThread,
     /// The last day this run made sure there is a daily backup for.
     backed_up: Option<Date>,
@@ -113,6 +115,7 @@ impl App {
     /// The database, for the statistics window's edits. The tree records what changes,
     /// so the next autosave writes it.
     pub fn db_mut(&mut self) -> &mut Database {
+        self.limits.changed();
         &mut self.db
     }
 
@@ -120,6 +123,7 @@ impl App {
     /// first, with this database's culling setting, as the C++ app culls a database it
     /// loads to merge. Tags match by name; local preferences still apply.
     pub fn merge_in(&mut self, mut other: Database) {
+        self.limits.changed();
         other.tree.cull(self.db.settings.cull_seconds);
         let first = self.db.tree.id_bound();
         self.db.merge_in(&other);
@@ -293,6 +297,18 @@ impl App {
     fn record_sample(&mut self, sample: PendingSample) {
         if let Some(rules) = &self.tracking_rules {
             track::record_tagged(&mut self.db, rules, &sample.text, sample.at, sample.hit);
+            self.check_limits(sample.at, sample.hit);
+        }
+    }
+
+    /// Tells the user about the daily limits that the time just recorded reached.
+    fn check_limits(&mut self, at: LocalTime, hit: Hit) {
+        let (Hit::Sample { seconds, .. } | Hit::Away { seconds, .. }) = hit;
+        let day = at.in_day_starting_at(self.db.settings.day_start_hour).date;
+        let reached = self.limits.recorded(&self.db, day, seconds);
+        if !reached.is_empty() {
+            let text = limits::announcement(&self.db, &reached);
+            window::notify(self.window, "Daily limit reached", &text);
         }
     }
 
@@ -315,6 +331,7 @@ impl App {
         } else {
             track::record(&mut self.db, text, at, hit);
         }
+        self.check_limits(at, hit);
     }
 
     /// Installs the rules validated by the editor, and saves so exclusions survive a restart.
@@ -324,6 +341,7 @@ impl App {
             compiled.tag_existing(&mut self.db.tree, tag_count);
         }
         if self.db.settings.rules != rules || tag_existing {
+            self.limits.changed();
             if self.db.settings.rules != rules {
                 // Resolve confirmed data under the old rules. The remaining titles
                 // may be excluded by the new rules, so discard them.
@@ -342,6 +360,8 @@ impl App {
             return false;
         }
         self.tracking_rules = Rules::compile(&self.db.settings.rules).ok().map(Arc::new);
+        // The slots after it moved, and what the watch remembers goes by slot.
+        self.limits = Watch::new(&self.db, today(&self.db.settings));
         true
     }
 
@@ -575,6 +595,7 @@ pub fn run() -> ExitCode {
             None
         }
     };
+    let limits = Watch::new(&db, today(&db.settings));
     let mut app = App {
         window,
         data_dir: config.data_dir,
@@ -586,6 +607,7 @@ pub fn run() -> ExitCode {
         pause: None,
         tracking_rules,
         idle_tail: IdleTail::default(),
+        limits,
         hooks,
         backed_up: None,
         warnings: Vec::new(),
@@ -601,6 +623,11 @@ pub fn run() -> ExitCode {
         Some(app) => app.shutdown(),
         None => ExitCode::SUCCESS,
     }
+}
+
+/// The tracking day it is now.
+pub fn today(settings: &Settings) -> Date {
+    local_now().in_day_starting_at(settings.day_start_hour).date
 }
 
 fn fail(text: &str) -> ExitCode {
