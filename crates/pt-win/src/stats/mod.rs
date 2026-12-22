@@ -1,8 +1,8 @@
 //! The statistics window: the "Statistics" tab with the tree of where the time went and
 //! its filters, tags and Edit menu, the "Time View" tab with a bar graph per day, week,
-//! month or year, and the "Timeline" tab with one day in order. Its layout is the C++ app's (`IDD_PROPPAGE_LARGE` in
-//! `res/procrastitracker.rc`), its behaviour follows `src/statview.h`, and the numbers
-//! come from [`pt_core::stats`].
+//! month or year, and the "Timeline" tab with one day in order. The layout of the first
+//! two is the C++ app's (`IDD_PROPPAGE_LARGE` in `res/procrastitracker.rc`), their
+//! behaviour follows `src/statview.h`, and the numbers come from [`pt_core::stats`].
 //!
 //! The window is modal, like the C++ one, and the tracker goes on sampling while it is
 //! open. Its state lives in a thread-local cell that each message borrows for as long as
