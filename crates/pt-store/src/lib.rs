@@ -11,8 +11,8 @@
 //! starts empty. [`backup`] keeps a copy of the database for each day the app runs, and
 //! restores one. [`files`] reads other databases to merge in and writes exports.
 //!
-//! The schema is in [`schema`]. Besides the tables the app reads, it has two views for
-//! querying by hand: `node_paths` and `day_records`.
+//! The schema is in [`schema`]. Besides the tables the app reads, it has three views for
+//! querying by hand: `node_paths`, `day_records` and `interval_records`.
 
 pub mod backup;
 pub mod files;
@@ -105,6 +105,8 @@ impl Error {
                 e.sqlite_error_code(),
                 Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
             ),
+            // The copy reads the whole file, so it is what finds the damage in an old one.
+            Error::KeepingOld(e) => e.is_damage(),
             _ => false,
         }
     }

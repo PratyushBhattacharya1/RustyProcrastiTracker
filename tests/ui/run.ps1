@@ -403,6 +403,7 @@ try {
     Close-Wait $filters
 
     Write-Host 'Timeline shows a day in order and follows the date range'
+    $tabs = Find-Control $stats 1042
     $rows = Find-Control $stats 1087
     $strip = Find-Control $stats 1086
     $summary = Find-Control $stats 1085

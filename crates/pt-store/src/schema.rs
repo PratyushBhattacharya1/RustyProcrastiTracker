@@ -128,12 +128,21 @@ FROM intervals i JOIN node_paths p ON p.id = i.node;
 
 /// The version of a database of ours that [`init`] would upgrade.
 pub fn outdated(conn: &Connection) -> Result<Option<i64>, Error> {
-    let app_id: i64 = conn
+    // Take the writer lock, as `init` does. A file that another program is writing to then
+    // fails here, and not after each try has copied it.
+    let tx =
+        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(not_a_database)?;
+    let app_id: i64 = tx
         .pragma_query_value(None, "application_id", |r| r.get(0))
         .map_err(not_a_database)?;
-    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    let ours = app_id == APPLICATION_ID && (1..SCHEMA_VERSION).contains(&version);
-    Ok(ours.then_some(version))
+    let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if app_id != APPLICATION_ID || !(1..SCHEMA_VERSION).contains(&version) {
+        return Ok(None);
+    }
+    // A read-only file gives out the lock all the same. This write, which is rolled back,
+    // is what it refuses.
+    tx.pragma_update(None, "user_version", version)?;
+    Ok(Some(version))
 }
 
 /// Checks that `conn` is a database this crate can use, creating the schema in an
