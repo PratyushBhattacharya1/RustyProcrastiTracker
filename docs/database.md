@@ -74,7 +74,7 @@ hidden-branch filters in the last Statistics view. Collapsed branches are still 
 
 With a time of day in Filters, the reports hold only the time that intervals put within
 it, so days without intervals are left out. Input counts are 0 then, because when each key
-was pressed isn't recorded.
+was pressed isn't recorded. `first_minute` in the JSON stays that of the whole day.
 
 CSV files are UTF-8 and quote text where needed. Text that could be read as a
 spreadsheet formula is prefixed with an apostrophe. Use JSON when you need exact

@@ -196,10 +196,10 @@ Advanced Settings turns that off. They move, merge and go away with the day reco
 belong to. `.PT` files can't hold them.
 
 The Timeline tab shows one day in order, coloured by tag, by program, window or tag. It
-starts at the last day of the date range and follows the Statistics filters. Filters can
-also limit the statistics to a time of day, such as 9:00 to 17:00 or 22:00 to 6:00. That
-counts only time recorded with its start, and turns the date-range edits off, since those
-change whole days.
+starts at the last day of the date range, or at the day being tracked if that is earlier,
+and follows the Statistics filters. Filters can also limit the statistics to a time of
+day, such as 9:00 to 17:00 or 22:00 to 6:00. That counts only time recorded with its
+start, and turns the date-range edits off, since those change whole days.
 
 A database from an older version is upgraded when it is opened, and a copy of it as it
 was stays in the same folder.

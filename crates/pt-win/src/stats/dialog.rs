@@ -408,6 +408,7 @@ fn init(dialog: HWND) {
     theme::attach(dialog);
     STATS.with(|s| *s.borrow_mut() = Some(stats));
     with(|s| {
+        s.timeline_follows_range();
         s.render();
         s.show_tab(Page::Statistics);
         s.layout();

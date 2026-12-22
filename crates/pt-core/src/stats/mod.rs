@@ -42,7 +42,7 @@ pub struct Totals {
     pub scroll_wheel: u64,
     /// For a node with at most one child, the most recent day in range and the minute
     /// it started at (the node's own, or else its child's). `None` for a node with
-    /// several children, as in the C++ app.
+    /// several children, as in the C++ app, and if the filter counts only some hours.
     pub start: Option<(Date, u16)>,
 }
 
@@ -322,7 +322,8 @@ pub fn accumulate(tree: &Tree, filter: &Filter) -> Accumulation {
                     .or_default() += u64::from(day.active_seconds);
             }
         }
-        if node.children().len() <= 1 {
+        // A day record's start can lie outside the filter's hours.
+        if node.children().len() <= 1 && filter.hours.is_none() {
             totals.start = days.last().map(|d| (d.date, d.first_minute));
         }
         if totals.seconds > 0 {

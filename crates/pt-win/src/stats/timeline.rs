@@ -136,9 +136,12 @@ fn summary(blocks: &[Block], tracked: u64) -> String {
 }
 
 impl Stats {
-    /// Moves the timeline to the last day of the date range, but not past today.
+    /// Moves the timeline to the last day of the date range, but not past the one that
+    /// is being tracked.
     pub(super) fn timeline_follows_range(&mut self) {
-        self.timeline.day = self.filter.last.min(local_now().date);
+        let day_start_hour = app::with(|app| app.settings().day_start_hour).unwrap_or(0);
+        self.timeline.day =
+            core_timeline::opening_day(self.filter.last, local_now(), day_start_hour);
         date_set(self.timeline.picker, self.timeline.day);
     }
 
@@ -176,9 +179,8 @@ impl Stats {
         };
         let read = app::with(|app| {
             let tree = &app.db().tree;
-            // Away time can start on the day before the one it counts for.
-            let around = day.add_days(-1).unwrap_or(day)..=day.add_days(1).unwrap_or(day);
-            let intervals = app.store().intervals(tree, &around)?;
+            let days = core_timeline::days_to_read(day);
+            let intervals = app.store().intervals(tree, &days)?;
             if let Some(time) = &filter.hours {
                 filter.hours = Some(TimeInHours::new(time.hours(), tree, &intervals).into());
             }

@@ -3,8 +3,10 @@
 //! every day's (see [`crate::intervals`]).
 
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 
 use crate::intervals::WallSeconds;
+use crate::track::LocalTime;
 use crate::{Date, Interval, NodeId, Span, Tree};
 
 use super::{Counted, Filter, counted};
@@ -54,8 +56,13 @@ impl Hours {
         let day = |at: WallSeconds| at.div_euclid(SECONDS_PER_DAY);
         // The hours of the day before can reach past midnight into the span.
         (day(span.start) - 1..=day(span.end())).filter_map(move |day| {
-            let midnight = day * SECONDS_PER_DAY;
-            overlap(span, midnight + from, midnight + to)
+            // Only a damaged file has times so far off that this doesn't fit.
+            let midnight = day.checked_mul(SECONDS_PER_DAY)?;
+            overlap(
+                span,
+                midnight.saturating_add(from),
+                midnight.saturating_add(to),
+            )
         })
     }
 }
@@ -169,6 +176,19 @@ pub fn day_span(day: Date, day_start_hour: u32) -> Span {
             + i64::from(day_start_hour.min(23)) * SECONDS_PER_HOUR,
         seconds: SECONDS_PER_DAY as u32,
     }
+}
+
+/// The days whose intervals can lie within the clock times of `day`. Nearly all are its
+/// own, but the day start setting may have been a later one when they were recorded, and
+/// time away counts for the day it ended on, which can be a week later.
+pub fn days_to_read(day: Date) -> RangeInclusive<Date> {
+    day.add_days(-1).unwrap_or(day)..=day.add_days(7).unwrap_or(Date::MAX)
+}
+
+/// The day to open the timeline on: the last one of a range, or the one being tracked if
+/// that is earlier. It can be the day before the calendar's, going by the day start setting.
+pub fn opening_day(last: Date, now: LocalTime, day_start_hour: u32) -> Date {
+    last.min(now.in_day_starting_at(day_start_hour).date)
 }
 
 /// The activities within a span, in order of their start, from intervals in that order.
@@ -300,8 +320,9 @@ pub fn clock(at: WallSeconds) -> String {
 
 /// The date and the time as `yyyy-mm-dd hh:mm:ss`, which spreadsheets and SQL read.
 pub fn date_time(at: WallSeconds) -> String {
-    let day = i32::try_from(at.div_euclid(SECONDS_PER_DAY)).unwrap_or(i32::MAX);
-    let date = Date::from_days_since_epoch(day).unwrap_or(Date::MAX);
+    let day = i32::try_from(at.div_euclid(SECONDS_PER_DAY)).ok();
+    let nearest = if at < 0 { Date::MIN } else { Date::MAX };
+    let date = day.and_then(Date::from_days_since_epoch).unwrap_or(nearest);
     format!("{date} {:0>8}", clock(at))
 }
 
@@ -362,6 +383,27 @@ mod tests {
         );
         // Before 1970, where days divide the other way.
         assert_eq!(parts(night, span(-HOUR, 1800)), [span(-HOUR, 1800)]);
+    }
+
+    #[test]
+    fn times_from_a_damaged_file_do_no_harm() {
+        let (tree, [docs, ..]) = sample();
+        let intervals = [
+            interval(docs, i64::MIN, u32::MAX),
+            interval(docs, i64::MAX - 5, u32::MAX),
+        ];
+        let night = hours(22, 6);
+        for i in &intervals {
+            for part in night.parts(i.span) {
+                assert!(part.start >= i.span.start && part.end() <= i.span.end());
+            }
+        }
+        let time = TimeInHours::new(night, &tree, &intervals);
+        assert!(time.seconds(docs, date("2026-12-21")) <= 3600);
+        let day = day_span(date("2026-12-21"), 0);
+        assert!(blocks(&tree, &everything(), &intervals, day, Detail::Windows).is_empty());
+        assert_eq!(date_time(i64::MIN)[..11], *"0001-01-01 ");
+        assert_eq!(date_time(i64::MAX)[..11], *"9999-12-31 ");
     }
 
     /// chrome (tag 3) - docs, chrome - mail (hidden), editor (tag 1)
@@ -425,8 +467,9 @@ mod tests {
         let acc = super::super::accumulate(&tree, &filter);
         assert_eq!(acc.seconds(tree.root()), 1800);
         assert_eq!(acc.totals(docs).seconds, 1800);
-        // When the keys were pressed isn't known.
+        // When the keys were pressed isn't known, and the day record started earlier.
         assert_eq!(acc.totals(docs).keys, 0);
+        assert_eq!(acc.totals(docs).start, None);
         assert_eq!(acc.seconds(editor), 0);
         assert_eq!(acc.days()[&date("2026-12-21")], [(3, 1800)].into());
         let view = crate::stats::export::view_tree(&tree, &filter, &acc, &intervals);
@@ -541,6 +584,37 @@ mod tests {
         // The first mark is a round hour, not the start.
         let from_four = day_span(date("2026-12-21"), 4);
         assert_eq!(hour_marks(from_four, 200, 40)[0], (16, 6));
+    }
+
+    #[test]
+    fn the_timeline_opens_on_the_day_being_tracked() {
+        let tuesday = date("2026-12-22");
+        let at = |hour| LocalTime::new(tuesday, hour, 30).unwrap();
+        // At 1:30 with days that start at 4:00, it is still Monday.
+        assert_eq!(opening_day(tuesday, at(1), 4), date("2026-12-21"));
+        assert_eq!(opening_day(tuesday, at(4), 4), tuesday);
+        assert_eq!(opening_day(tuesday, at(1), 0), tuesday);
+        // A range of earlier days ends where it ends.
+        assert_eq!(
+            opening_day(date("2026-12-01"), at(12), 4),
+            date("2026-12-01")
+        );
+    }
+
+    #[test]
+    fn a_day_reads_the_time_away_that_ended_days_later() {
+        let saturday = date("2026-12-19");
+        let days = days_to_read(saturday);
+        assert!(days.contains(&date("2026-12-18")));
+        // The longest time away that is recorded can start on this day.
+        let (_, minutes) = crate::Settings::range("away_dialog_minutes").unwrap();
+        let end = day_span(saturday, 0).end() + i64::from(minutes) * 60;
+        let ended = Date::from_days_since_epoch(((end - 1) / SECONDS_PER_DAY) as i32).unwrap();
+        assert!(days.contains(&ended), "{ended}");
+        assert_eq!(
+            days_to_read(Date::MAX),
+            Date::MAX.add_days(-1).unwrap()..=Date::MAX
+        );
     }
 
     #[test]
