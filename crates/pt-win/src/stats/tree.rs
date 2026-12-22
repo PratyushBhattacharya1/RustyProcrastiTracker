@@ -155,18 +155,12 @@ impl Stats {
             let acc = stats::accumulate(tree, &filter);
             let (rows, scale) = rows_of(tree, &acc, app.settings(), None);
             let graph_node = requested.filter(|&id| tree.get(id).is_some());
-            let bars = match graph_node {
-                Some(node) => {
-                    let scoped = stats::accumulate(
-                        tree,
-                        &Filter {
-                            subtree: Some(node),
-                            ..filter.clone()
-                        },
-                    );
-                    graph::bars(scoped.days(), self.period)
-                }
-                None => graph::bars(acc.days(), self.period),
+            let graph_filter = self.graph_filter(&filter, graph_node);
+            let bars = if graph_filter == filter {
+                graph::bars(acc.days(), self.period)
+            } else {
+                let scoped = stats::accumulate(tree, &graph_filter);
+                graph::bars(scoped.days(), self.period)
             };
             (acc, rows, scale, graph_node, bars)
         }) else {
@@ -179,6 +173,8 @@ impl Stats {
         }
         self.graph_node = graph_node;
         self.bars = bars;
+        self.update_graph_slots();
+        self.update_graph_controls();
         // SAFETY: the button belongs to this dialog.
         let _ = unsafe { EnableWindow(self.clear_graph_focus, graph_node.is_some()) };
         self.fill(MAIN, acc, &rows, scale);

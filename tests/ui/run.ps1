@@ -237,6 +237,49 @@ try {
     })
     Select-Combo $stats 1039 10 # All Time
     [void](Wait-For 'All Time to restore historical rows' { [Ui]::VisibleTreeRows($tree, $visible) -eq 1 })
+    Write-Host 'Time View sets the date range, zooms to a day, and restores the overview'
+    [Ui]::Text((Find-Control $stats 1019), 'UI graph')
+    [void](Wait-For 'both graph fixture rows' {
+        [Ui]::VisibleTreeRows($tree, 'UI graph Monday') -eq 1 -and
+        [Ui]::VisibleTreeRows($tree, 'UI graph Friday') -eq 1
+    })
+    [Ui]::ClickTab($tabs, 'Time View')
+    $graph = Find-Control $stats 1079
+    [void](Wait-For 'the graph to show' { [Ui]::IsWindowVisible($graph) })
+    Select-Combo $stats 1077 2 # Show all day gaps
+    $firstBar = [IntPtr]((10 -shl 16) -bor 10)
+    [Ui]::Post($graph, 0x0201, 1, $firstBar) # WM_LBUTTONDOWN
+    [Ui]::ClickTab($tabs, 'Statistics')
+    [void](Wait-For 'click to set the date range to Monday' {
+        [Ui]::VisibleTreeRows($tree, 'UI graph Monday') -eq 1 -and
+        [Ui]::VisibleTreeRows($tree, 'UI graph Friday') -eq 0
+    })
+    [Ui]::ClickTab($tabs, 'Time View')
+    [void](Wait-For 'the overview controls' { [Ui]::IsWindowVisible($graph) })
+    [void][Ui]::Send($stats, [Ui]::Command, 1078, [IntPtr]::Zero) # Restore Range
+    Select-Combo $stats 1044 1 # Per Week
+    [Ui]::Post($graph, 0x0201, 1, $firstBar)
+    [Ui]::Post($graph, 0x0203, 1, $firstBar) # WM_LBUTTONDBLCLK
+    [void](Wait-For 'the period to switch from Week to Day' {
+        [Ui]::Send((Find-Control $stats 1044), 0x0147, 0, [IntPtr]::Zero).ToInt32() -eq 0 # CB_GETCURSEL
+    })
+    [Ui]::ClickTab($tabs, 'Statistics')
+    [void](Wait-For 'double-click to narrow the week to Monday' {
+        [Ui]::VisibleTreeRows($tree, 'UI graph Monday') -eq 1 -and
+        [Ui]::VisibleTreeRows($tree, 'UI graph Friday') -eq 0
+    })
+    [Ui]::ClickTab($tabs, 'Time View')
+    [void](Wait-For 'the zoomed graph to show' { [Ui]::IsWindowVisible($graph) })
+    [void][Ui]::Send($stats, [Ui]::Command, 1078, [IntPtr]::Zero)
+    Select-Combo $stats 1044 0 # Per Day
+    Select-Combo $stats 1077 0 # Hide empty days
+    [Ui]::ClickTab($tabs, 'Statistics')
+    [void](Wait-For 'Restore Range to recover both days' {
+        [Ui]::VisibleTreeRows($tree, 'UI graph Monday') -eq 1 -and
+        [Ui]::VisibleTreeRows($tree, 'UI graph Friday') -eq 1
+    })
+    [Ui]::Text((Find-Control $stats 1019), '')
+    [void](Wait-For 'the tag fixture to return' { [Ui]::VisibleTreeRows($tree, $visible) -eq 1 })
     Write-Host 'Add a custom tag beyond the legacy slots and apply it to a node'
     [Ui]::Post($stats, [Ui]::Command, 1049, [IntPtr]::Zero)
     $inputDialog = Find-Window '#32770' 'Add Tag'

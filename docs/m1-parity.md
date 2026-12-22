@@ -196,3 +196,8 @@ tracking for 15 minutes, an hour, or until resumed. The paused icon has two bars
 
 The tray also exports the current view as path CSV, daily tag CSV, or a JSON tree.
 The same formats are available from pt-db. See the [database guide](database.md).
+
+Time View can leave gaps on empty weekdays or all empty days. Hover shows tag times.
+A bar click changes the Statistics date range while keeping the overview, and
+double-click zooms to the first recorded day of the bar. Restore Range returns
+to the earlier dates and period.

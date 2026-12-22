@@ -1,10 +1,11 @@
 //! The Time View graph, its scroll bar, and the selected period's totals.
 
 use std::cell::Cell;
+use std::fmt::Write as _;
 
-use pt_core::stats::graph::{self, Period};
+use pt_core::stats::graph::{self, Period, Slots, Spacing};
 use pt_core::{
-    NodeId,
+    Date, NodeId,
     stats::{self, Filter},
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -13,20 +14,23 @@ use windows::Win32::Graphics::Gdi::{
     FillRect, FrameRect, GetDCBrushColor, GetStockObject, GetSysColorBrush, HBRUSH, InflateRect,
     InvalidateRect, PAINTSTRUCT, SetDCBrushColor,
 };
-use windows::Win32::UI::Controls::{SetScrollInfo, SetScrollPos};
+use windows::Win32::UI::Controls::{SetScrollInfo, SetScrollPos, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT,
+    SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_END, VK_HOME, VK_LEFT, VK_NEXT,
+    VK_PRIOR, VK_RIGHT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DLGC_WANTARROWS, DefWindowProcW, GetScrollInfo, GetScrollPos, IDC_ARROW, LoadCursorW,
-    RegisterClassExW, SB_HORZ, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SIF_TRACKPOS,
-    SetWindowTextW, WM_APP, WM_GETDLGCODE, WM_HSCROLL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL,
-    WM_PAINT, WM_SIZE, WNDCLASSEXW,
+    CS_DBLCLKS, DLGC_WANTARROWS, DefWindowProcW, GetScrollInfo, GetScrollPos, IDC_ARROW,
+    LoadCursorW, RegisterClassExW, SB_HORZ, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SIF_TRACKPOS,
+    SetWindowTextW, WM_APP, WM_GETDLGCODE, WM_HSCROLL, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SIZE, WNDCLASSEXW,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::app;
-use crate::controls::{client_rect, list_clear, list_insert, list_set_text, tab_select};
+use crate::controls::{
+    client_rect, combo_select, combo_selected, list_clear, list_insert, list_set_text, tab_select,
+};
 use crate::theme::{self, Theme};
 use crate::util::instance;
 
@@ -37,7 +41,7 @@ pub(super) const GRAPH_CLASS: PCWSTR = w!("PTTIMEGRAPH");
 /// Posted to the graph when its size changed while the state was busy.
 const WM_GRAPH_RESIZED: u32 = WM_APP + 1;
 
-const BAR_CLICK_PROMPT: &str = "Click a bar in the graph...";
+const BAR_CLICK_PROMPT: &str = "Click a bar to set the range";
 /// Pixels the graph scrolls per arrow click or wheel notch.
 const SCROLL_STEP: i32 = 40;
 
@@ -51,6 +55,7 @@ pub(super) fn register_class() -> bool {
     }
     let class = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
+        style: CS_DBLCLKS,
         lpfnWndProc: Some(graph_proc),
         hInstance: instance(),
         // SAFETY: loads a system cursor.
@@ -65,7 +70,110 @@ pub(super) fn register_class() -> bool {
     registered
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Navigation {
+    first: Date,
+    last: Date,
+    period: Period,
+    scroll: i32,
+    quick: Option<usize>,
+    zoomed: bool,
+}
+
 impl Stats {
+    pub(super) fn graph_filter(&self, filter: &Filter, subtree: Option<NodeId>) -> Filter {
+        let mut filter = Filter {
+            subtree,
+            ..filter.clone()
+        };
+        if let Some(range) = self.graph_navigation.filter(|range| !range.zoomed) {
+            filter.first = range.first;
+            filter.last = range.last;
+        }
+        filter
+    }
+
+    pub(super) fn update_graph_slots(&mut self) {
+        self.hide_graph_tip();
+        self.slots = Slots::new(&self.bars, self.period, self.spacing);
+    }
+
+    pub(super) fn set_spacing(&mut self, spacing: Spacing) {
+        if spacing != self.spacing {
+            self.spacing = spacing;
+            self.update_graph_slots();
+            self.update_scroll();
+            self.scroll_to(i32::MAX);
+            invalidate(self.graph);
+        }
+    }
+
+    fn choose_bar(&mut self, index: usize, zoom: bool) {
+        let day = self.bars[index].first;
+        self.selected_day = Some(day);
+        let original = self.graph_navigation.get_or_insert_with(|| Navigation {
+            first: self.filter.first,
+            last: self.filter.last,
+            period: self.period,
+            scroll: self.scroll,
+            quick: combo_selected(self.quick),
+            zoomed: false,
+        });
+        let range = if zoom {
+            original.zoomed = true;
+            self.period = Period::Day;
+            combo_select(self.period_combo, 0);
+            (day, day)
+        } else {
+            let (first, last) = self.period.bounds(day);
+            (first.max(original.first), last.min(original.last))
+        };
+        combo_select(self.quick, usize::MAX); // No quick range selected.
+        self.apply_date_range(range.0, range.1);
+    }
+
+    pub(super) fn restore_graph_range(&mut self) {
+        if let Some(original) = self.graph_navigation.take() {
+            self.period = original.period;
+            combo_select(self.period_combo, self.period as usize);
+            combo_select(self.quick, original.quick.unwrap_or(usize::MAX));
+            self.apply_date_range(original.first, original.last);
+            self.scroll_to(original.scroll);
+        }
+    }
+
+    pub(super) fn hide_graph_tip(&mut self) {
+        if self.hovered_bar.take().is_some()
+            && let Some(tip) = &self.graph_tip
+        {
+            tip.show(None);
+        }
+    }
+
+    fn hover_bar(&mut self, x: i32, y: i32) {
+        let index = self.graph_hit(x, y);
+        if index == self.hovered_bar {
+            return;
+        }
+        self.hide_graph_tip();
+        if let (Some(index), Some(tip)) = (index, &self.graph_tip) {
+            let bar = &self.bars[index];
+            let mut label = self.period.label(bar.first);
+            for (slot, seconds) in bar.tags_by_time() {
+                if let Some(tag) = self.tag_catalog.get(slot) {
+                    let _ = write!(
+                        label,
+                        "\r\n{}  {}",
+                        tag.name,
+                        stats::format_duration(seconds, 2)
+                    );
+                }
+            }
+            tip.show(Some(&label));
+            self.hovered_bar = Some(index);
+        }
+    }
+
     /// The graph's inside, within a one pixel frame.
     fn graph_area(&self) -> RECT {
         let mut r = client_rect(self.graph);
@@ -77,6 +185,7 @@ impl Stats {
     fn graph_layout(&self, width: i32) -> graph::Layout {
         graph::layout(
             &self.bars,
+            &self.slots,
             self.period,
             width,
             self.px(graph::MIN_BAR_WIDTH),
@@ -92,17 +201,6 @@ impl Stats {
         if self.selected_bar.is_none() {
             self.selected_day = None;
         }
-    }
-
-    fn select_bar(&mut self, bar: Option<usize>) {
-        if bar == self.selected_bar {
-            return;
-        }
-        self.selected_bar = bar;
-        self.selected_day = bar.and_then(|b| self.bars.get(b)).map(|b| b.first);
-        self.show_selected_period();
-        self.render_period_tree();
-        invalidate(self.graph);
     }
 
     /// The label and the tag list beside the graph, for the selected bar.
@@ -154,12 +252,9 @@ impl Stats {
             return;
         }
         self.period = period;
-        if let Some(node) = self.graph_node {
+        let filter = self.graph_filter(&self.filter, self.graph_node);
+        if filter != self.filter {
             let Some(bars) = app::with(|app| {
-                let filter = Filter {
-                    subtree: Some(node),
-                    ..self.filter.clone()
-                };
                 let acc = stats::accumulate(&app.db().tree, &filter);
                 graph::bars(acc.days(), period)
             }) else {
@@ -171,6 +266,8 @@ impl Stats {
         } else {
             return;
         }
+        self.update_graph_slots();
+        self.update_graph_controls();
         self.find_selected_bar();
         self.show_selected_period();
         self.render_period_tree();
@@ -221,6 +318,7 @@ impl Stats {
         if pos == self.scroll {
             return;
         }
+        self.hide_graph_tip();
         self.scroll = pos;
         // SAFETY: our own window.
         unsafe { SetScrollPos(self.graph, SB_HORZ, pos, true) };
@@ -233,7 +331,7 @@ impl Stats {
             return None;
         }
         let layout = self.graph_layout(area.right - area.left);
-        graph::hit(&self.bars, &layout, x - area.left, self.scroll)
+        graph::hit(&self.slots, &layout, x - area.left, self.scroll)
     }
 
     fn paint_graph(&self, hdc: windows::Win32::Graphics::Gdi::HDC) {
@@ -277,8 +375,13 @@ impl Stats {
         // Wide bars get a wider gap between them; narrow ones would disappear into it.
         let gap = (layout.bar_width / 8).clamp(1, 6);
         let height = area.bottom - area.top;
-        for (i, bar) in self.bars.iter().enumerate() {
-            let x = area.left + i as i32 * layout.bar_width - self.scroll;
+        let start = self.slots.first_at_or_after(self.scroll / layout.bar_width);
+        for (i, bar) in self.bars.iter().enumerate().skip(start) {
+            let x =
+                area.left + self.slots.position(i).saturating_mul(layout.bar_width) - self.scroll;
+            if x >= area.right {
+                break;
+            }
             let mut rt = RECT {
                 left: x,
                 top: area.top,
@@ -349,20 +452,38 @@ extern "system" fn graph_proc(
                 WM_GRAPH_RESIZED,
                 WPARAM(0),
                 with(|s| {
+                    s.hide_graph_tip();
                     s.update_scroll();
                     invalidate(graph);
                 }),
             );
             LRESULT(0)
         }
-        WM_LBUTTONDOWN => {
+        WM_MOUSEMOVE => {
+            let mut tracking = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: graph,
+                dwHoverTime: 0,
+            };
+            // SAFETY: tracking is a valid structure for our graph window.
+            let _ = unsafe { TrackMouseEvent(&mut tracking) };
+            let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
+            with(|s| s.hover_bar(x, y));
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            with(Stats::hide_graph_tip);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             // So the wheel and the arrow keys scroll the graph the user just clicked on.
             // SAFETY: our own window.
             let _ = unsafe { SetFocus(Some(graph)) };
             let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
             with(|s| {
                 if let Some(bar) = s.graph_hit(x, y) {
-                    s.select_bar(Some(bar));
+                    s.choose_bar(bar, message == WM_LBUTTONDBLCLK);
                 }
             });
             LRESULT(0)

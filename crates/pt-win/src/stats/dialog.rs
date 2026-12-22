@@ -2,9 +2,9 @@
 
 use std::collections::HashSet;
 
-use pt_core::Settings;
-use pt_core::stats::graph::Period;
+use pt_core::stats::graph::{Period, Spacing};
 use pt_core::stats::{self, Filter};
+use pt_core::{Date, Settings};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Controls::{
     BST_CHECKED, BST_UNCHECKED, CheckDlgButton, DTN_DATETIMECHANGE, ImageList_Destroy,
@@ -16,7 +16,7 @@ use windows::Win32::UI::Controls::{
     WC_LISTVIEWW, WC_TREEVIEWW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::Shell::SetWindowSubclass;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DWLP_MSGRESULT, EndDialog, GW_CHILD, GW_HWNDNEXT, GetDlgItem, GetDlgItemTextW,
@@ -30,10 +30,10 @@ use windows::core::{HSTRING, PCWSTR};
 
 use crate::app;
 use crate::controls::{
-    Brush, client_rect, combo_add, combo_item_height, combo_select, combo_selected, copy_font,
-    date_get, date_set, list_add_column, list_focused, list_insert, list_set_column_width,
-    list_set_images, move_window, slider_pos, slider_set, tab_insert, tab_selected,
-    tab_strip_height, window_rect,
+    Brush, TrackingTip, client_rect, combo_add, combo_item_height, combo_select, combo_selected,
+    copy_font, date_get, date_set, list_add_column, list_focused, list_insert,
+    list_set_column_width, list_set_images, move_window, slider_pos, slider_set, tab_insert,
+    tab_selected, tab_strip_height, window_rect,
 };
 use crate::dialogs::{self, leading_number};
 use crate::theme;
@@ -67,6 +67,9 @@ const IDC_TAG_TIMES: i32 = 1046;
 const IDC_ADD_TAG: i32 = 1049;
 const IDC_FILTERS: i32 = 1050;
 const IDC_CLEAR_GRAPH_FOCUS: i32 = 1056;
+const IDC_GRAPH_SPACING: i32 = 1077;
+const IDC_RESTORE_RANGE: i32 = 1078;
+const IDC_GRAPH: i32 = 1079;
 
 /// Notification codes of `WM_COMMAND`.
 const BN_CLICKED: u16 = 0;
@@ -247,7 +250,17 @@ fn init(dialog: HWND) {
         }
         .unwrap_or_default()
     };
-    let graph = child(time_view::GRAPH_CLASS, WINDOW_EX_STYLE(0), WS_HSCROLL.0, 0);
+    let graph = child(
+        time_view::GRAPH_CLASS,
+        WINDOW_EX_STYLE(0),
+        WS_HSCROLL.0,
+        IDC_GRAPH,
+    );
+    let spacing_combo = dlg_item(dialog, IDC_GRAPH_SPACING);
+    for (_, label) in Spacing::OPTIONS {
+        combo_add(spacing_combo, label);
+    }
+    combo_select(spacing_combo, 0);
     let period_tree = child(
         WC_TREEVIEWW,
         WS_EX_CLIENTEDGE,
@@ -318,6 +331,8 @@ fn init(dialog: HWND) {
         tag_times,
         period_combo,
         normalized_check: dlg_item(dialog, IDC_NORMALIZED),
+        spacing_combo,
+        restore_range: dlg_item(dialog, IDC_RESTORE_RANGE),
         period_label: dlg_item(dialog, IDC_PERIOD_LABEL),
         clear_graph_focus: dlg_item(dialog, IDC_CLEAR_GRAPH_FOCUS),
         quick,
@@ -339,6 +354,11 @@ fn init(dialog: HWND) {
         anchor: None,
         graph_node: None,
         bars: Vec::new(),
+        slots: Default::default(),
+        spacing: Spacing::Compact,
+        graph_navigation: None,
+        graph_tip: TrackingTip::new(graph, dpi_scale(dialog, 320)),
+        hovered_bar: None,
         period: Period::Day,
         normalized: false,
         selected_day: None,
@@ -387,6 +407,18 @@ fn command(dialog: HWND, id: u16, code: u16) -> bool {
                     s.set_period(period);
                 }
             });
+        }
+        _ if id_i32 == IDC_GRAPH_SPACING && code == CBN_SELENDOK => {
+            with(|s| {
+                if let Some(&(spacing, _)) =
+                    combo_selected(s.spacing_combo).and_then(|i| Spacing::OPTIONS.get(i))
+                {
+                    s.set_spacing(spacing);
+                }
+            });
+        }
+        _ if id_i32 == IDC_RESTORE_RANGE && code == BN_CLICKED => {
+            with(Stats::restore_graph_range);
         }
         _ if id_i32 == IDC_NORMALIZED && code == BN_CLICKED => {
             with(|s| {
@@ -550,6 +582,7 @@ unsafe fn notify(dialog: HWND, lparam: LPARAM) -> isize {
                 else {
                     return;
                 };
+                s.graph_navigation = None;
                 s.filter.first = first;
                 s.filter.last = last;
                 START.set(Some(first));
@@ -580,6 +613,7 @@ fn rename_tag(dialog: HWND, index: usize, name: String) {
 impl Stats {
     pub(super) fn show_tab(&mut self, time: bool) {
         self.time_tab = time;
+        self.hide_graph_tip();
         // Only one tree is on screen at a time; the period tree is kept up to date only
         // while it shows.
         if time {
@@ -589,6 +623,8 @@ impl Stats {
             self.graph,
             self.period_combo,
             self.normalized_check,
+            self.spacing_combo,
+            self.restore_range,
             self.period_label,
             self.clear_graph_focus,
             self.period_tree,
@@ -627,7 +663,7 @@ impl Stats {
         );
         // The graph's own controls and the bar of it that was clicked on get a quarter
         // of the width to themselves.
-        let panel_right = r.right / 4;
+        let panel_right = (r.right / 4).max(self.px(150));
         let panel_width = panel_right - margin;
         let combo = window_rect(self.period_combo);
         let combo_height = combo.bottom - combo.top;
@@ -650,9 +686,19 @@ impl Stats {
             panel_width,
             check_height,
         );
+        let spacing = window_rect(self.spacing_combo);
+        let spacing_height = spacing.bottom - spacing.top;
+        let spacing_top = check_top + check_height + margin;
+        move_window(
+            self.spacing_combo,
+            margin,
+            spacing_top,
+            panel_width,
+            spacing_height + Spacing::OPTIONS.len() as i32 * combo_item_height(self.spacing_combo),
+        );
         let label = window_rect(self.period_label);
         let label_height = label.bottom - label.top;
-        let label_top = check_top + check_height + margin;
+        let label_top = spacing_top + spacing_height + margin;
         move_window(
             self.period_label,
             margin,
@@ -670,7 +716,17 @@ impl Stats {
             panel_width,
             clear_height,
         );
-        let period_tree_top = clear_top + clear_height + margin;
+        let restore = window_rect(self.restore_range);
+        let restore_height = restore.bottom - restore.top;
+        let restore_top = clear_top + clear_height + margin;
+        move_window(
+            self.restore_range,
+            margin,
+            restore_top,
+            panel_width,
+            restore_height,
+        );
+        let period_tree_top = restore_top + restore_height + margin;
         // The tag list under the tree gets a third of the height the two of them share.
         let rest = (r.bottom - margin - period_tree_top - margin).max(0);
         let list_height = rest / 3;
@@ -739,6 +795,19 @@ impl Stats {
         let Some((first, last)) = stats::quick_range(index, today, first_day) else {
             return;
         };
+        self.graph_navigation = None;
+        self.apply_date_range(first, last);
+    }
+
+    pub(super) fn update_graph_controls(&self) {
+        // SAFETY: both controls belong to our dialog.
+        unsafe {
+            let _ = EnableWindow(self.restore_range, self.graph_navigation.is_some());
+            let _ = EnableWindow(self.spacing_combo, self.period == Period::Day);
+        }
+    }
+
+    pub(super) fn apply_date_range(&mut self, first: Date, last: Date) {
         self.filter.first = first;
         self.filter.last = last;
         START.set(Some(first));

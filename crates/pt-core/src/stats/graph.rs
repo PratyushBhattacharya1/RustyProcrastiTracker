@@ -56,6 +56,22 @@ impl Period {
         start.unwrap_or(Date::MIN)
     }
 
+    /// The inclusive calendar range for the period containing this day.
+    pub fn bounds(self, date: Date) -> (Date, Date) {
+        let first = self.start(date);
+        let (year, month, _) = first.ymd();
+        let next = match self {
+            Self::Day => first.add_days(1),
+            Self::Week => first.add_days(7),
+            Self::Month => Date::from_ymd(year + i32::from(month == 12), month % 12 + 1, 1),
+            Self::Year => Date::from_ymd(year + 1, 1, 1),
+        };
+        (
+            first,
+            next.and_then(|day| day.add_days(-1)).unwrap_or(Date::MAX),
+        )
+    }
+
     /// How the period a bar stands for is named above the panel beside the graph.
     pub fn label(self, date: Date) -> String {
         let (y, m, d) = self.start(date).ymd();
@@ -123,6 +139,70 @@ pub fn bars(days: &BTreeMap<Date, TagSeconds>, period: Period) -> Vec<Bar> {
     bars
 }
 
+/// How the daily graph handles days with no tracked time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Spacing {
+    #[default]
+    Compact,
+    Weekdays,
+    Calendar,
+}
+
+impl Spacing {
+    pub const OPTIONS: [(Self, &'static str); 3] = [
+        (Self::Compact, "Hide empty days"),
+        (Self::Weekdays, "Show weekday gaps"),
+        (Self::Calendar, "Show all day gaps"),
+    ];
+}
+
+/// The positions of recorded bars. Empty dates are represented by gaps between
+/// positions, so even a large gap needs no per-day allocation.
+#[derive(Default)]
+pub struct Slots(Vec<i32>);
+
+impl Slots {
+    pub fn new(bars: &[Bar], period: Period, spacing: Spacing) -> Self {
+        let mut positions = Vec::with_capacity(bars.len());
+        let mut previous: Option<Date> = None;
+        let mut slot = 0;
+        for bar in bars {
+            if period == Period::Day
+                && let Some(before) = previous
+            {
+                let gap = bar.first.days_since_epoch() - before.days_since_epoch() - 1;
+                slot += match spacing {
+                    Spacing::Compact => 0,
+                    Spacing::Calendar => gap,
+                    Spacing::Weekdays => {
+                        let start = before.weekday() as i32 + 1;
+                        gap / 7 * 5
+                            + (0..gap % 7)
+                                .filter(|offset| (start + offset) % 7 < 5)
+                                .count() as i32
+                    }
+                };
+            }
+            positions.push(slot);
+            slot += 1;
+            previous = Some(bar.first);
+        }
+        Self(positions)
+    }
+
+    pub fn position(&self, bar: usize) -> i32 {
+        self.0[bar]
+    }
+
+    pub fn first_at_or_after(&self, slot: i32) -> usize {
+        self.0.partition_point(|&position| position < slot)
+    }
+
+    fn count(&self) -> i32 {
+        self.0.last().map_or(0, |last| last + 1)
+    }
+}
+
 /// How the bars fit a graph of a given size, which painting, clicking and scrolling all
 /// have to agree on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,9 +218,15 @@ pub struct Layout {
 pub const MIN_BAR_WIDTH: i32 = 20;
 
 /// The bars in a graph `width` pixels wide, each at least `min_bar_width` wide.
-pub fn layout(bars: &[Bar], period: Period, width: i32, min_bar_width: i32) -> Layout {
+pub fn layout(
+    bars: &[Bar],
+    slots: &Slots,
+    period: Period,
+    width: i32,
+    min_bar_width: i32,
+) -> Layout {
     let biggest = bars.iter().map(|b| b.total).max().unwrap_or(0);
-    let count = i32::try_from(bars.len()).unwrap_or(i32::MAX).max(1);
+    let count = slots.count().max(1);
     let bar_width = if bars.is_empty() {
         0
     } else {
@@ -155,12 +241,12 @@ pub fn layout(bars: &[Bar], period: Period, width: i32, min_bar_width: i32) -> L
 
 /// The bar under `x` pixels from the graph's left edge, with the graph scrolled by
 /// `scroll` pixels.
-pub fn hit(bars: &[Bar], layout: &Layout, x: i32, scroll: i32) -> Option<usize> {
+pub fn hit(slots: &Slots, layout: &Layout, x: i32, scroll: i32) -> Option<usize> {
     if layout.bar_width == 0 || x < 0 {
         return None;
     }
-    let index = usize::try_from((x + scroll) / layout.bar_width).ok()?;
-    (index < bars.len()).then_some(index)
+    let slot = x.saturating_add(scroll) / layout.bar_width;
+    slots.0.binary_search(&slot).ok()
 }
 
 /// One coloured piece of a bar, in pixels from the top of the graph.
@@ -265,23 +351,51 @@ mod tests {
     }
 
     #[test]
+    fn gaps_use_calendar_positions_and_keep_tracked_weekends() {
+        let samples = days(&[
+            ("2026-12-04", 0, 10),
+            ("2026-12-06", 0, 20), // Sunday with tracked time
+            ("2026-12-08", 0, 30),
+        ]);
+        let daily = bars(&samples, Period::Day);
+        let all = Slots::new(&daily, Period::Day, Spacing::Calendar);
+        let weekdays = Slots::new(&daily, Period::Day, Spacing::Weekdays);
+        assert_eq!(all.0, [0, 2, 4]);
+        assert_eq!(weekdays.0, [0, 1, 3]);
+        let layout = layout(&daily, &all, Period::Day, 100, MIN_BAR_WIDTH);
+        assert_eq!(hit(&all, &layout, 20, 0), None);
+        assert_eq!(hit(&all, &layout, 10, 30), Some(1));
+        let weekly = bars(&samples, Period::Week);
+        assert_eq!(
+            Slots::new(&weekly, Period::Week, Spacing::Calendar).0,
+            [0, 1]
+        );
+        let month = "2024-02-12".parse().unwrap();
+        let (first, last) = Period::Month.bounds(month);
+        assert_eq!(first.to_string(), "2024-02-01");
+        assert_eq!(last.to_string(), "2024-02-29");
+        assert_eq!(Period::Year.bounds(Date::MAX).1, Date::MAX);
+    }
+
+    #[test]
     fn layout_scrolls_past_the_minimum_width_and_caps_the_scale() {
         let days = days(&[
             ("2026-12-01", 0, 3600),
             ("2026-12-02", 0, 200_000), // more than a day can hold
         ]);
         let bars = bars(&days, Period::Day);
-        let layout = layout(&bars, Period::Day, 300, MIN_BAR_WIDTH);
+        let slots = Slots::new(&bars, Period::Day, Spacing::Compact);
+        let layout = layout(&bars, &slots, Period::Day, 300, MIN_BAR_WIDTH);
         assert_eq!((layout.bar_width, layout.total_width), (150, 300));
         assert_eq!(layout.scale, 86_400);
-        assert_eq!(hit(&bars, &layout, 10, 0), Some(0));
-        assert_eq!(hit(&bars, &layout, 160, 0), Some(1));
-        assert_eq!(hit(&bars, &layout, 299, 10), None);
-        assert_eq!(hit(&bars, &layout, -1, 0), None);
-        let narrow = super::layout(&bars, Period::Day, 30, MIN_BAR_WIDTH);
+        assert_eq!(hit(&slots, &layout, 10, 0), Some(0));
+        assert_eq!(hit(&slots, &layout, 160, 0), Some(1));
+        assert_eq!(hit(&slots, &layout, 299, 10), None);
+        assert_eq!(hit(&slots, &layout, -1, 0), None);
+        let narrow = super::layout(&bars, &slots, Period::Day, 30, MIN_BAR_WIDTH);
         assert_eq!((narrow.bar_width, narrow.total_width), (20, 40));
         assert_eq!(
-            super::layout(&[], Period::Day, 300, MIN_BAR_WIDTH).bar_width,
+            super::layout(&[], &Slots::default(), Period::Day, 300, MIN_BAR_WIDTH).bar_width,
             0
         );
     }
@@ -294,7 +408,13 @@ mod tests {
             ("2026-12-02", 0, 800),
         ]);
         let bars = bars(&days, Period::Day);
-        let layout = layout(&bars, Period::Day, 200, MIN_BAR_WIDTH);
+        let layout = layout(
+            &bars,
+            &Slots::new(&bars, Period::Day, Spacing::Compact),
+            Period::Day,
+            200,
+            MIN_BAR_WIDTH,
+        );
         // The first bar is half the scale: 50 of 100 pixels, hanging from 75 to 25.
         let first = segments(&bars[0], &layout, Period::Day, false, 100);
         assert_eq!(
@@ -340,7 +460,13 @@ mod tests {
         // A bar over the cap is cut off at the top.
         let days = super::tests::days(&[("2026-12-01", 0, 100_000), ("2026-12-01", 1, 50)]);
         let bars = super::bars(&days, Period::Day);
-        let layout = super::layout(&bars, Period::Day, 100, MIN_BAR_WIDTH);
+        let layout = super::layout(
+            &bars,
+            &Slots::new(&bars, Period::Day, Spacing::Compact),
+            Period::Day,
+            100,
+            MIN_BAR_WIDTH,
+        );
         let over = segments(&bars[0], &layout, Period::Day, false, 100);
         assert_eq!(
             over,

@@ -22,7 +22,7 @@ mod tree;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
-use pt_core::stats::graph::{Bar, Period};
+use pt_core::stats::graph::{Bar, Period, Slots, Spacing};
 use pt_core::stats::{self, Accumulation, Filter};
 use pt_core::{Date, NodeId, Tag, Tree};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -179,6 +179,8 @@ struct Stats {
     tag_times: HWND,
     period_combo: HWND,
     normalized_check: HWND,
+    spacing_combo: HWND,
+    restore_range: HWND,
     period_label: HWND,
     clear_graph_focus: HWND,
     quick: HWND,
@@ -201,6 +203,11 @@ struct Stats {
 
     graph_node: Option<NodeId>,
     bars: Vec<Bar>,
+    slots: Slots,
+    spacing: Spacing,
+    graph_navigation: Option<time_view::Navigation>,
+    graph_tip: Option<TrackingTip>,
+    hovered_bar: Option<usize>,
     period: Period,
     normalized: bool,
     /// A day in the selected bar, which keeps the selection on the same period when the

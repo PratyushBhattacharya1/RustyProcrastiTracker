@@ -129,7 +129,10 @@ In order. Each line gives the issues it closes, then what it does.
     documents the schema, readable views, and report formats.
 12. **`m2/graph`: a better time graph.** TODO items: gaps for days without use (optional,
     weekends too), clicking a bar sets the date range to it, double-clicking zooms to that
-    day, and per-tag times on hover.
+    day, and per-tag times on hover. Daily spacing can show weekday gaps or all
+    empty days between recorded bars. Clicking filters Statistics while keeping
+    the graph overview. Double-clicking a grouped bar zooms to its first recorded day.
+    Restore Range brings back the previous dates and period.
 13. **`m2/intervals`: record when time was spent.** #91 and the start and end times of #8.
     A new table of intervals (node, start, end), written by the tracker as it samples, with
     a run of samples on one node kept as one interval. Day totals stay as they are, so
