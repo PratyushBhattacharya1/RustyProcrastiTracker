@@ -150,6 +150,7 @@ impl Stats {
         let new_images = tag_images(self.dialog, &tags);
         list_set_images(self.tags, new_images);
         list_set_images(self.tag_times, new_images);
+        list_set_images(self.timeline.list, new_images);
         // SAFETY: both lists now reference the new image list.
         let _ = unsafe { ImageList_Destroy(Some(self.images)) };
         self.images = new_images;

@@ -102,6 +102,15 @@
 #define IDC_RESTORE_RANGE               1078
 #define IDC_GRAPH                       1079
 #define IDC_RECORD_INTERVALS            1080
+#define IDC_TIMELINE_PREVIOUS           1081
+#define IDC_TIMELINE_DAY                1082
+#define IDC_TIMELINE_NEXT               1083
+#define IDC_TIMELINE_DETAIL             1084
+#define IDC_TIMELINE_SUMMARY            1085
+#define IDC_TIMELINE_STRIP              1086
+#define IDC_TIMELINE_LIST               1087
+#define IDC_HOURS_FROM                  1088
+#define IDC_HOURS_TO                    1089
 #define IDC_STATIC                      -1
 
 // Next default values for new objects

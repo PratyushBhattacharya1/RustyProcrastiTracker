@@ -430,7 +430,8 @@ impl App {
         self.store.save(&mut self.db).map(drop)
     }
 
-    fn warn(&mut self, text: String) {
+    /// Queues a message box, which shows once nothing is borrowed.
+    pub fn warn(&mut self, text: String) {
         self.warnings.push(text);
         // SAFETY: posting only queues a message for our own window.
         let _ = unsafe { PostMessageW(Some(self.window), WM_WARN, WPARAM(0), LPARAM(0)) };

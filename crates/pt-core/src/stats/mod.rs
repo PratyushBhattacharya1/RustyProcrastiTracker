@@ -17,9 +17,12 @@ pub mod edit;
 pub mod export;
 pub mod graph;
 pub mod reports;
+pub mod timeline;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use caseless::{Caseless, default_case_fold_str};
 
@@ -39,7 +42,7 @@ pub struct Totals {
     pub scroll_wheel: u64,
     /// For a node with at most one child, the most recent day in range and the minute
     /// it started at (the node's own, or else its child's). `None` for a node with
-    /// several children, as in the C++ app.
+    /// several children, as in the C++ app, and if the filter counts only some hours.
     pub start: Option<(Date, u16)>,
 }
 
@@ -56,6 +59,10 @@ pub struct Filter {
     pub subtree: Option<NodeId>,
     /// Whether to omit hidden subtrees from totals and the graph.
     pub exclude_hidden: bool,
+    /// Count only the time spent within some hours of the day. Input counts have no
+    /// time of day, so none of them count then. Whoever sets this has to work it out
+    /// again when the tree or the dates change.
+    pub hours: Option<Arc<timeline::TimeInHours>>,
     /// Only nodes whose name, or an ancestor's, contains this after Unicode case folding.
     pub text: String,
 }
@@ -69,6 +76,7 @@ impl Default for Filter {
             program: None,
             subtree: None,
             exclude_hidden: false,
+            hours: None,
             text: String::new(),
         }
     }
@@ -263,6 +271,23 @@ fn in_range<'a>(days: &'a [Day], filter: &Filter) -> &'a [Day] {
     &days[from..to]
 }
 
+/// The node's day records as the filter's dates and hours leave them.
+fn days_in_view<'a>(tree: &'a Tree, id: NodeId, filter: &Filter) -> Cow<'a, [Day]> {
+    let days = in_range(tree.node(id).days(), filter);
+    let Some(hours) = &filter.hours else {
+        return Cow::Borrowed(days);
+    };
+    let within = days.iter().filter_map(|day| {
+        let active_seconds = hours.seconds(id, day.date);
+        (active_seconds > 0).then(|| Day {
+            first_minute: day.first_minute,
+            active_seconds,
+            ..Day::new(day.date)
+        })
+    });
+    Cow::Owned(within.collect())
+}
+
 /// Adds up every node's day records within the filter, like the C++ `node::accumulate`:
 /// a node counts its own days if it passes the filter, and everything below it.
 pub fn accumulate(tree: &Tree, filter: &Filter) -> Accumulation {
@@ -280,9 +305,9 @@ pub fn accumulate(tree: &Tree, filter: &Filter) -> Accumulation {
             continue;
         }
         let node = tree.node(id);
-        let days = in_range(node.days(), filter);
+        let days = days_in_view(tree, id, filter);
         let totals = &mut acc.totals[i];
-        for day in days {
+        for day in days.iter() {
             totals.seconds += u64::from(day.active_seconds);
             totals.semi_idle_seconds += u64::from(day.semi_idle_seconds);
             totals.keys += u64::from(day.keys);
@@ -297,7 +322,8 @@ pub fn accumulate(tree: &Tree, filter: &Filter) -> Accumulation {
                     .or_default() += u64::from(day.active_seconds);
             }
         }
-        if node.children().len() <= 1 {
+        // A day record's start can lie outside the filter's hours.
+        if node.children().len() <= 1 && filter.hours.is_none() {
             totals.start = days.last().map(|d| (d.date, d.first_minute));
         }
         if totals.seconds > 0 {

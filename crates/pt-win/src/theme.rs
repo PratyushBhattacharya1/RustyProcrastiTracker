@@ -55,7 +55,7 @@ pub struct DarkBrushes {
     pub background: Brush,
     pub surface: Brush,
     raised: Brush,
-    border: Brush,
+    pub border: Brush,
     pub selected: Brush,
     pub accent: Brush,
 }
@@ -134,6 +134,15 @@ pub fn of(dialog: HWND) -> Theme {
     // SAFETY: data is a valid output, and the dialog belongs to this thread.
     let _ = unsafe { GetWindowSubclass(dialog, Some(dialog_proc), SUBCLASS_ID, Some(&mut data)) };
     Theme::from_data(data)
+}
+
+/// What text on a theme's window background is drawn in.
+pub fn text_color(theme: Theme) -> COLORREF {
+    match theme {
+        Theme::Dark => TEXT,
+        // SAFETY: a system color query.
+        _ => COLORREF(unsafe { GetSysColor(COLOR_WINDOWTEXT) }),
+    }
 }
 
 fn apply(dialog: HWND, theme: Theme) {

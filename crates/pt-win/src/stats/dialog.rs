@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use pt_core::stats::graph::{Period, Spacing};
+use pt_core::stats::timeline::{Detail, day_span};
 use pt_core::stats::{self, Filter};
 use pt_core::{Date, Settings};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
@@ -40,9 +41,10 @@ use crate::theme;
 use crate::util::{from_wide, instance, local_now};
 
 use super::{
-    EXPANDED, MAIN, OPEN, PERIOD, SETTING_SELECTION, START, STATS, Stats, WM_DATA_CHANGED,
-    WM_REPAINT_TREES, dpi_scale, filters, invalidate, menu, retry_if_busy, tags, time_view, tree,
-    with, with_ref,
+    EXPANDED, MAIN, OPEN, PERIOD, Page, SETTING_SELECTION, START, STATS, Stats, WM_DATA_CHANGED,
+    WM_REPAINT_TREES, dpi_scale, filters, invalidate, menu, retry_if_busy, tags, time_view,
+    timeline::{self, Timeline},
+    tree, with, with_ref,
 };
 
 pub(super) const IDD_STATS: u16 = 107;
@@ -70,6 +72,13 @@ const IDC_CLEAR_GRAPH_FOCUS: i32 = 1056;
 const IDC_GRAPH_SPACING: i32 = 1077;
 const IDC_RESTORE_RANGE: i32 = 1078;
 const IDC_GRAPH: i32 = 1079;
+const IDC_TIMELINE_PREVIOUS: i32 = 1081;
+const IDC_TIMELINE_DAY: i32 = 1082;
+const IDC_TIMELINE_NEXT: i32 = 1083;
+const IDC_TIMELINE_DETAIL: i32 = 1084;
+const IDC_TIMELINE_SUMMARY: i32 = 1085;
+const IDC_TIMELINE_STRIP: i32 = 1086;
+const IDC_TIMELINE_LIST: i32 = 1087;
 
 /// Notification codes of `WM_COMMAND`.
 const BN_CLICKED: u16 = 0;
@@ -80,7 +89,7 @@ const EN_CHANGE: u16 = 0x0300;
 const WM_TAGS_CHANGED: u32 = WM_APP + 3;
 
 /// Pixels, at 96 dots per inch, between controls.
-const MARGIN: i32 = 6;
+pub(super) const MARGIN: i32 = 6;
 /// The window's smallest size.
 const MIN_WIDTH: i32 = 400;
 const MIN_HEIGHT: i32 = 300;
@@ -222,8 +231,9 @@ fn init(dialog: HWND) {
     let _ = unsafe { SetWindowSubclass(tree, Some(tree::tree_proc), 1, 0) };
     let tip = menu::create_edit_menu(dialog);
     let tab = dlg_item(dialog, IDC_TAB);
-    tab_insert(tab, 0, "Statistics");
-    tab_insert(tab, 1, "Time View");
+    for (i, (_, label)) in Page::ALL.into_iter().enumerate() {
+        tab_insert(tab, i, label);
+    }
     let period_combo = dlg_item(dialog, IDC_PERIOD);
     for period in Period::ALL {
         combo_add(period_combo, period.name());
@@ -293,6 +303,16 @@ fn init(dialog: HWND) {
     let images = tags::tag_images(dialog, &settings.tags);
     list_set_images(tags, images);
     list_set_images(tag_times, images);
+    let timeline_list = dlg_item(dialog, IDC_TIMELINE_LIST);
+    list_set_images(timeline_list, images);
+    for (i, (name, width)) in timeline::COLUMNS.into_iter().enumerate() {
+        list_add_column(timeline_list, i as i32, name, dpi_scale(dialog, width));
+    }
+    let detail_combo = dlg_item(dialog, IDC_TIMELINE_DETAIL);
+    for (_, label) in Detail::OPTIONS {
+        combo_add(detail_combo, label);
+    }
+    combo_select(detail_combo, 0);
     for (i, tag) in settings.tags.iter().enumerate() {
         list_insert(tags, i, &tag.name, i as i32);
     }
@@ -319,6 +339,24 @@ fn init(dialog: HWND) {
     date_set(start_picker, start);
     date_set(end_picker, today);
 
+    let strip = dlg_item(dialog, IDC_TIMELINE_STRIP);
+    let timeline = Timeline {
+        previous: dlg_item(dialog, IDC_TIMELINE_PREVIOUS),
+        picker: dlg_item(dialog, IDC_TIMELINE_DAY),
+        next: dlg_item(dialog, IDC_TIMELINE_NEXT),
+        detail_combo,
+        summary: dlg_item(dialog, IDC_TIMELINE_SUMMARY),
+        strip,
+        list: timeline_list,
+        tip: TrackingTip::new(strip, dpi_scale(dialog, 320)),
+        day: today,
+        detail: Detail::OPTIONS[0].0,
+        blocks: Vec::new(),
+        names: Vec::new(),
+        shown: day_span(today, settings.day_start_hour),
+        selected: None,
+        hovered: None,
+    };
     let stats = Stats {
         dialog,
         tab,
@@ -364,13 +402,15 @@ fn init(dialog: HWND) {
         selected_day: None,
         selected_bar: None,
         scroll: 0,
-        time_tab: false,
+        timeline,
+        page: Page::Statistics,
     };
     theme::attach(dialog);
     STATS.with(|s| *s.borrow_mut() = Some(stats));
     with(|s| {
+        s.timeline_follows_range();
         s.render();
-        s.show_tab(false);
+        s.show_tab(Page::Statistics);
         s.layout();
         // Of a range that doesn't fit, the most recent days are the interesting ones.
         s.update_scroll();
@@ -431,6 +471,15 @@ fn command(dialog: HWND, id: u16, code: u16) -> bool {
             });
         }
         _ if id_i32 == IDC_FILTERS && code == BN_CLICKED => filters::show(dialog),
+        _ if id_i32 == IDC_TIMELINE_PREVIOUS && code == BN_CLICKED => {
+            with(|s| s.step_timeline(-1));
+        }
+        _ if id_i32 == IDC_TIMELINE_NEXT && code == BN_CLICKED => {
+            with(|s| s.step_timeline(1));
+        }
+        _ if id_i32 == IDC_TIMELINE_DETAIL && code == CBN_SELENDOK => {
+            with(Stats::choose_timeline_detail);
+        }
         _ if id_i32 == IDC_CLEAR_GRAPH_FOCUS && code == BN_CLICKED => {
             with(|s| {
                 s.graph_node = None;
@@ -576,6 +625,23 @@ unsafe fn notify(dialog: HWND, lparam: LPARAM) -> isize {
             }
             0
         }
+        LVN_ITEMCHANGED if id == IDC_TIMELINE_LIST => {
+            // SAFETY: LVN_ITEMCHANGED comes with an NMLISTVIEW.
+            let change = unsafe { &*(lparam.0 as *const NMLISTVIEW) };
+            if (change.uOldState ^ change.uNewState) & LVIS_FOCUSED.0 != 0 {
+                with(|s| s.select_timeline_row(list_focused(s.timeline.list)));
+            }
+            0
+        }
+        DTN_DATETIMECHANGE if id == IDC_TIMELINE_DAY => {
+            with(|s| {
+                // The picker can report one change twice.
+                if let Some(day) = date_get(s.timeline.picker).filter(|&d| d != s.timeline.day) {
+                    s.show_timeline_day(day);
+                }
+            });
+            0
+        }
         DTN_DATETIMECHANGE => {
             with(|s| {
                 let (Some(first), Some(last)) = (date_get(s.start_picker), date_get(s.end_picker))
@@ -586,13 +652,15 @@ unsafe fn notify(dialog: HWND, lparam: LPARAM) -> isize {
                 s.filter.first = first;
                 s.filter.last = last;
                 START.set(Some(first));
+                s.timeline_follows_range();
                 s.render();
             });
             0
         }
         TCN_SELCHANGE if id == IDC_TAB => {
             with(|s| {
-                s.show_tab(tab_selected(s.tab) == 1);
+                let page = Page::ALL.get(tab_selected(s.tab));
+                s.show_tab(page.map_or(Page::Statistics, |p| p.0));
                 // The control the user just hid would otherwise keep the focus.
                 // SAFETY: a control of this dialog.
                 let _ = unsafe { SetFocus(Some(s.tab)) };
@@ -611,13 +679,15 @@ fn rename_tag(dialog: HWND, index: usize, name: String) {
 }
 
 impl Stats {
-    pub(super) fn show_tab(&mut self, time: bool) {
-        self.time_tab = time;
+    pub(super) fn show_tab(&mut self, page: Page) {
+        self.page = page;
         self.hide_graph_tip();
-        // Only one tree is on screen at a time; the period tree is kept up to date only
-        // while it shows.
-        if time {
-            self.render_period_tree();
+        self.hide_timeline_tip();
+        // The period tree and the timeline are kept up to date only while they show.
+        match page {
+            Page::Statistics => {}
+            Page::TimeView => self.render_period_tree(),
+            Page::Timeline => self.render_timeline(),
         }
         let on_time_tab = [
             self.graph,
@@ -630,6 +700,7 @@ impl Stats {
             self.period_tree,
             self.tag_times,
         ];
+        let on_timeline = self.timeline.controls();
         // Only the immediate children belong to a page; anything below them (such as
         // the tag list's label editor) is the business of the control owning it.
         // SAFETY: walks and shows or hides the dialog's own children.
@@ -637,12 +708,24 @@ impl Stats {
             let mut child = GetWindow(self.dialog, GW_CHILD).ok();
             while let Some(h) = child {
                 if h != self.tab {
-                    let on_time = on_time_tab.contains(&h);
-                    let _ = ShowWindow(h, if on_time == time { SW_SHOW } else { SW_HIDE });
+                    let on = if on_time_tab.contains(&h) {
+                        Page::TimeView
+                    } else if on_timeline.contains(&h) {
+                        Page::Timeline
+                    } else {
+                        Page::Statistics
+                    };
+                    let _ = ShowWindow(h, if on == page { SW_SHOW } else { SW_HIDE });
                 }
                 child = GetWindow(h, GW_HWNDNEXT).ok();
             }
         }
+    }
+
+    /// How wide a vertical scroll bar is.
+    pub(super) fn scroll_bar_width(&self) -> i32 {
+        // SAFETY: no pointers involved.
+        unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(self.dialog)) }
     }
 
     /// The tab strip spans the top; the page below it holds either the tree or the time
@@ -747,10 +830,7 @@ impl Stats {
         );
         // The time column keeps its width; the tag names take whatever is left over.
         let time_column = self.px(70);
-        // SAFETY: no pointers involved.
-        let scroll_bar =
-            unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(self.dialog)) };
-        let name_column = (panel_width - time_column - scroll_bar).max(self.px(40));
+        let name_column = (panel_width - time_column - self.scroll_bar_width()).max(self.px(40));
         list_set_column_width(self.tag_times, 0, name_column);
         list_set_column_width(self.tag_times, 1, time_column);
         let graph_left = panel_right + margin;
@@ -761,6 +841,11 @@ impl Stats {
             r.right - graph_left - margin,
             r.bottom - page_top - margin,
         );
+        self.layout_timeline(RECT {
+            top: page_top,
+            bottom: r.bottom - margin,
+            ..r
+        });
         invalidate(self.dialog);
     }
 
@@ -771,7 +856,8 @@ impl Stats {
         let active = !tags.include.is_empty()
             || !tags.exclude.is_empty()
             || self.filter.program.is_some()
-            || self.filter.exclude_hidden;
+            || self.filter.exclude_hidden
+            || self.filter.hours.is_some();
         // SAFETY: both controls belong to this dialog, and the text lives through the call.
         unsafe {
             let _ = CheckDlgButton(
@@ -825,6 +911,7 @@ impl Stats {
         self.filter.last = last;
         date_set(self.start_picker, first);
         date_set(self.end_picker, last);
+        self.timeline_follows_range();
         self.render();
     }
 }

@@ -2,6 +2,7 @@
 
 use pt_core::NodeId;
 use pt_core::stats::Filter;
+use pt_core::stats::timeline::{Hours, TimeInHours};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::{
     BST_CHECKED, BST_UNCHECKED, CheckDlgButton, IsDlgButtonChecked,
@@ -25,9 +26,17 @@ const IDC_EXCLUDE_TAGS: i32 = 1052;
 const IDC_PROGRAM: i32 = 1053;
 const IDC_EXCLUDE_HIDDEN: i32 = 1054;
 const IDC_CLEAR_FILTERS: i32 = 1055;
+const IDC_HOURS_FROM: i32 = 1088;
+const IDC_HOURS_TO: i32 = 1089;
+
+/// The minutes between the times to choose from. The first list starts at 0:00, the
+/// second ends with 24:00, and the two together mean the whole day.
+const HOURS_STEP: u16 = 30;
+const HOURS_CHOICES: u16 = 24 * 60 / HOURS_STEP;
 
 struct Editor {
     filter: Filter,
+    hours: Option<Hours>,
     tags: Vec<String>,
     programs: Vec<(NodeId, String)>,
 }
@@ -55,6 +64,7 @@ pub(super) fn show(owner: HWND) {
         return;
     };
     let mut editor = Editor {
+        hours: filter.hours.as_ref().map(|time| time.hours()),
         filter,
         tags,
         programs,
@@ -75,6 +85,8 @@ pub(super) fn show(owner: HWND) {
             s.filter.tags = editor.filter.tags;
             s.filter.program = editor.filter.program;
             s.filter.exclude_hidden = editor.filter.exclude_hidden;
+            // Rendering works out the time in these hours.
+            s.filter.hours = editor.hours.map(|hours| TimeInHours::unknown(hours).into());
             s.update_filter_controls();
             s.render();
         });
@@ -136,7 +148,27 @@ fn init(dialog: HWND, editor: &Editor) {
         .position(|(id, _)| editor.filter.program == Some(*id));
     combo_select(program, index.map_or(0, |index| index + 1));
     checked(dialog, IDC_EXCLUDE_HIDDEN, editor.filter.exclude_hidden);
+    for (id, first) in [(IDC_HOURS_FROM, 0), (IDC_HOURS_TO, 1)] {
+        for choice in first..HOURS_CHOICES + first {
+            let minute = choice * HOURS_STEP;
+            let text = format!("{}:{:02}", minute / 60, minute % 60);
+            combo_add(control(dialog, id), &text);
+        }
+    }
+    show_hours(dialog, editor.hours);
     theme::attach(dialog);
+}
+
+fn show_hours(dialog: HWND, hours: Option<Hours>) {
+    let (from, to) = hours.map_or((0, 24 * 60), |h| (h.from_minute(), h.to_minute()));
+    combo_select(control(dialog, IDC_HOURS_FROM), (from / HOURS_STEP).into());
+    combo_select(control(dialog, IDC_HOURS_TO), (to / HOURS_STEP - 1).into());
+}
+
+fn read_hours(dialog: HWND) -> Option<Hours> {
+    let chosen = |id| u16::try_from(combo_selected(control(dialog, id))?).ok();
+    let (from, to) = (chosen(IDC_HOURS_FROM)?, chosen(IDC_HOURS_TO)?);
+    Hours::new(from * HOURS_STEP, (to + 1) * HOURS_STEP)
 }
 
 fn read(dialog: HWND, editor: &mut Editor) {
@@ -159,6 +191,7 @@ fn read(dialog: HWND, editor: &mut Editor) {
         .map(|&(id, _)| id);
     // SAFETY: this check box belongs to our dialog.
     editor.filter.exclude_hidden = unsafe { IsDlgButtonChecked(dialog, IDC_EXCLUDE_HIDDEN) } == 1;
+    editor.hours = read_hours(dialog);
 }
 
 extern "system" fn proc(dialog: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> isize {
@@ -184,6 +217,7 @@ extern "system" fn proc(dialog: HWND, message: u32, wparam: WPARAM, lparam: LPAR
                 select(control(dialog, IDC_EXCLUDE_TAGS), -1, false);
                 combo_select(control(dialog, IDC_PROGRAM), 0);
                 checked(dialog, IDC_EXCLUDE_HIDDEN, false);
+                show_hours(dialog, None);
                 return 1;
             }
             if id == IDOK.0 || id == IDCANCEL.0 {

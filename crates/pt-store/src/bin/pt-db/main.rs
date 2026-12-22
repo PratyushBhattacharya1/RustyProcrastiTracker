@@ -17,6 +17,7 @@ USAGE:
   pt-db export-csv IN OUT.csv [FILTERS]       write one row per path
   pt-db export-tags-csv IN OUT.csv [FILTERS]  write daily active seconds by tag
   pt-db export-json IN OUT.json [FILTERS]     write the tree and selected day records
+  pt-db export-timeline-csv IN OUT.csv [FILTERS]  write when time was spent, in order
   pt-db stats FILE...              node and day counts of .PT or SQLite databases
   pt-db check FILE.sqlite          integrity check, and whether loading needs repairs
   pt-db bench FILE.PT... [--runs N] [--warmup N] [--out FILE.md]
@@ -25,6 +26,7 @@ USAGE:
 FILTERS:
   --from YYYY-MM-DD  --through YYYY-MM-DD  --text TEXT  --program NAME
   --include-tag NAME  --exclude-tag NAME  --exclude-hidden
+  --hours 9:00-17:30               only time recorded as spent between these times
 
 Reports contain names from the database. Console output contains only counts or status.
 ";
@@ -37,6 +39,7 @@ fn main() -> ExitCode {
         Some("export-csv") => reports::run(&args[1..], reports::Format::PathsCsv),
         Some("export-tags-csv") => reports::run(&args[1..], reports::Format::TagsCsv),
         Some("export-json") => reports::run(&args[1..], reports::Format::TreeJson),
+        Some("export-timeline-csv") => reports::run(&args[1..], reports::Format::TimelineCsv),
         Some("stats") => stats(&args[1..]),
         Some("check") => check(&args[1..]),
         Some("bench") => bench::run(&args[1..]),

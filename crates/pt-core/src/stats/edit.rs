@@ -58,14 +58,15 @@ pub fn scale_time(tree: &mut Tree, nodes: &[NodeId], percent: u32) -> bool {
     changed
 }
 
-/// Scales active seconds in the selected branches in the view, on inclusive dates.
+/// Scales active seconds in the selected branches in the view, on inclusive dates. Does
+/// nothing if the view only shows some hours: a day record holds a whole day.
 pub fn scale_time_in_range(
     tree: &mut Tree,
     nodes: &[NodeId],
     filter: &Filter,
     percent: u32,
 ) -> bool {
-    if percent > MAX_SCALE_PERCENT || percent == 100 || filter.first > filter.last {
+    if percent > MAX_SCALE_PERCENT || percent == 100 || !whole_days(filter) {
         return false;
     }
     let range = filter.first..=filter.last;
@@ -76,9 +77,10 @@ pub fn scale_time_in_range(
     changed
 }
 
-/// Removes day records in the selected branches in the view, on inclusive dates.
+/// Removes day records in the selected branches in the view, on inclusive dates. Does
+/// nothing if the view only shows some hours.
 pub fn delete_time_in_range(tree: &mut Tree, nodes: &[NodeId], filter: &Filter) -> bool {
-    if filter.first > filter.last {
+    if !whole_days(filter) {
         return false;
     }
     let range = filter.first..=filter.last;
@@ -87,6 +89,11 @@ pub fn delete_time_in_range(tree: &mut Tree, nodes: &[NodeId], filter: &Filter) 
         changed |= tree.remove_days(id, &range);
     }
     changed
+}
+
+/// Whether the filter shows any days, and all of each.
+fn whole_days(filter: &Filter) -> bool {
+    filter.first <= filter.last && filter.hours.is_none()
 }
 
 /// Visit overlapping selections once. Keep only nodes whose days counted in the view.
@@ -367,6 +374,14 @@ mod tests {
             ..Filter::default()
         };
         assert!(!delete_time_in_range(&mut tree, &selected, &inverted));
+        // Records hold whole days, so a view of some hours can't change them.
+        let morning = crate::stats::timeline::Hours::new(0, 720).unwrap();
+        let some_hours = Filter {
+            hours: Some(crate::stats::timeline::TimeInHours::unknown(morning).into()),
+            ..filter.clone()
+        };
+        assert!(!scale_time_in_range(&mut tree, &selected, &some_hours, 50));
+        assert!(!delete_time_in_range(&mut tree, &selected, &some_hours));
         assert!(delete_time_in_range(&mut tree, &selected, &filter));
         assert_eq!(tree.changes().days().len(), 0);
         assert_eq!(tree.changes().removed_days().len(), 4);

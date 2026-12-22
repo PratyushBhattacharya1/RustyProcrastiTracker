@@ -38,6 +38,11 @@ public static class Ui
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr hdc, uint flags);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool MoveWindow(IntPtr window, int x, int y, int width, int height, bool repaint);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr window, int index);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
@@ -134,6 +139,50 @@ public static class Ui
         var info = new GuiThreadInfo { Size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
         return GetGUIThreadInfo(GetWindowThreadProcessId(window, out owner), ref info) &&
             info.Focus != IntPtr.Zero && IsWindowVisible(info.Focus) && IsWindowEnabled(info.Focus);
+    }
+
+    // The width and the height, frame included.
+    public static int[] WindowSize(IntPtr window)
+    {
+        Rect rect;
+        if (!GetWindowRect(window, out rect)) throw new Win32Exception();
+        return new[] { rect.Right - rect.Left, rect.Bottom - rect.Top };
+    }
+
+    public static void Resize(IntPtr window, int width, int height)
+    {
+        Rect rect;
+        if (!GetWindowRect(window, out rect)) throw new Win32Exception();
+        if (!MoveWindow(window, rect.Left, rect.Top, width, height, true)) throw new Win32Exception();
+    }
+
+    public static bool HasStyle(IntPtr window, int style)
+    {
+        return (GetWindowLong(window, -16) & style) == style; // GWL_STYLE
+    }
+
+    // The ids of the controls that the window cuts off or that overlap one before them.
+    public static string Misplaced(IntPtr window, int[] ids)
+    {
+        Rect client;
+        if (!GetClientRect(window, out client)) throw new Win32Exception();
+        var origin = new Point();
+        ScreenToClient(window, ref origin);
+        var placed = new List<Rect>();
+        var misplaced = new List<string>();
+        foreach (int id in ids) {
+            Rect r;
+            if (!GetWindowRect(GetDlgItem(window, id), out r)) throw new Win32Exception();
+            r.Left += origin.X; r.Right += origin.X; r.Top += origin.Y; r.Bottom += origin.Y;
+            bool fits = r.Left >= 0 && r.Top >= 0 && r.Left < r.Right && r.Top < r.Bottom &&
+                r.Right <= client.Right && r.Bottom <= client.Bottom;
+            foreach (var other in placed)
+                if (r.Left < other.Right && other.Left < r.Right && r.Top < other.Bottom && other.Top < r.Bottom)
+                    fits = false;
+            placed.Add(r);
+            if (!fits) misplaced.Add(id.ToString());
+        }
+        return String.Join(", ", misplaced);
     }
 
     public static int ClientWidth(IntPtr window)

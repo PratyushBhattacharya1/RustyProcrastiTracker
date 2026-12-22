@@ -1160,12 +1160,12 @@ fn report_export_publishes_only_complete_files_and_respects_overwrite() {
     let filter = Filter::default();
     std::fs::write(&output, b"existing").unwrap();
     let error =
-        pt_store::export_report(&output, &db, &filter, Format::PathsCsv, false).unwrap_err();
+        pt_store::export_report(&output, &db, &filter, Format::PathsCsv, &[], false).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read(&output).unwrap(), b"existing");
     assert_eq!(std::fs::read_dir(dir.path("")).unwrap().count(), 1);
 
-    pt_store::export_report(&output, &db, &filter, Format::PathsCsv, true).unwrap();
+    pt_store::export_report(&output, &db, &filter, Format::PathsCsv, &[], true).unwrap();
     let data = std::fs::read_to_string(&output).unwrap();
     assert!(data.contains("active_seconds"));
     assert_eq!(data.lines().count(), 1);

@@ -57,8 +57,8 @@ is off in Advanced Settings.
 
 ## Reports from the tray
 
-The three data export commands use the date, text, program, tag, and hidden-branch
-filters in the last Statistics view. Collapsed branches are still included.
+The four data export commands use the date, text, program, tag, time-of-day, and
+hidden-branch filters in the last Statistics view. Collapsed branches are still included.
 
 - **Export Paths as CSV** writes one row per recorded path with own time and input
   counts. `node_id` distinguishes paths whose display text happens to match.
@@ -69,6 +69,12 @@ filters in the last Statistics view. Collapsed branches are still included.
   and selected day records. The root's parent is null. Nodes appear with parents
   first. The referenced tags include their IDs, names, and colors. JSON version 1
   is independent of the SQLite schema version.
+- **Export Timeline as CSV** writes one row per interval in order, with its local start
+  and end times, seconds, tracking day, path, and effective tag.
+
+With a time of day in Filters, the reports hold only the time that intervals put within
+it, so days without intervals are left out. Input counts are 0 then, because when each key
+was pressed isn't recorded. `first_minute` in the JSON stays that of the whole day.
 
 CSV files are UTF-8 and quote text where needed. Text that could be read as a
 spreadsheet formula is prefixed with an apostrophe. Use JSON when you need exact
@@ -80,6 +86,7 @@ unmodified titles or tag names. [OWASP on CSV formula handling](https://owasp.or
 pt-db export-csv db.sqlite activity.csv --from 2026-01-01 --through 2026-01-31
 pt-db export-tags-csv db.sqlite tags.csv --include-tag Work
 pt-db export-json db.sqlite activity.json --exclude-hidden
+pt-db export-timeline-csv db.sqlite timeline.csv --hours 22:00-6:00
 ```
 
 The commands also read `.PT` input and refuse to overwrite an output file. With
@@ -87,3 +94,5 @@ no flags they use all dates and tags. Dates are inclusive. `--text` searches nam
 as the Statistics text filter does. `--program` takes an exact top-level name.
 Repeat `--include-tag` and `--exclude-tag` to match several exact tag names.
 Exclusion takes precedence. `--exclude-hidden` omits hidden branches and their time.
+`--hours` keeps the time spent between two clock times, past midnight if the second is
+earlier.
