@@ -126,6 +126,7 @@ impl Changes {
     }
 
     pub(crate) fn interval(&mut self, interval: Interval) {
+        self.revision += 1;
         let spans = self.intervals.entry((interval.day, interval.node));
         put(spans.or_default(), interval.span);
     }
@@ -137,6 +138,7 @@ impl Changes {
         from: (NodeId, u32),
         to: Option<(NodeId, u32)>,
     ) {
+        self.revision += 1;
         if let Some(spans) = self.intervals.remove(&(day, from.0))
             && let Some((to, _)) = to
         {

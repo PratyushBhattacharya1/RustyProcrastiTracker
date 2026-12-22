@@ -163,7 +163,7 @@ pub(super) fn command(dialog: HWND, id: u16) -> bool {
 
 /// The selected nodes that are still in the tree, as the tree lists them.
 fn live_selection() -> Option<Vec<NodeId>> {
-    let nodes = with(|s| s.selected_nodes())?;
+    let nodes = with(|s| s.selected_nodes()).flatten()?;
     app::with(|app| {
         let tree = &app.db().tree;
         nodes

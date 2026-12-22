@@ -114,9 +114,17 @@ pub struct Changes {
     /// The intervals of [`Changes::intervals`], in the order they were added.
     pub(crate) intervals: BTreeMap<(Date, NodeId), Vec<Span>>,
     pub(crate) interval_edits: Vec<IntervalEdit>,
+    /// See [`Changes::revision`].
+    pub(crate) revision: u64,
 }
 
 impl Changes {
+    /// A number that goes up with every change to the tree, and that saving leaves as it
+    /// is. What was worked out from the tree still holds while this is the same.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn is_empty(&self) -> bool {
         !self.everything
             && self.nodes.is_empty()
@@ -159,17 +167,20 @@ impl Changes {
             everything: true,
             intervals: mem::take(&mut self.intervals),
             interval_edits: mem::take(&mut self.interval_edits),
+            revision: self.revision + 1,
             ..Changes::default()
         };
     }
 
     pub(crate) fn node(&mut self, id: NodeId) {
+        self.revision += 1;
         if !self.everything {
             self.nodes.insert(id);
         }
     }
 
     pub(crate) fn day(&mut self, id: NodeId, date: Date) {
+        self.revision += 1;
         if !self.everything {
             self.removed_days.remove(&(id, date));
             self.days.insert((id, date));
@@ -177,6 +188,7 @@ impl Changes {
     }
 
     pub(crate) fn day_removed(&mut self, id: NodeId, date: Date) {
+        self.revision += 1;
         if !self.everything {
             self.days.remove(&(id, date));
             self.removed_days.insert((id, date));
@@ -184,6 +196,7 @@ impl Changes {
     }
 
     pub(crate) fn node_removed(&mut self, id: NodeId, key: u32) {
+        self.revision += 1;
         if self.everything {
             return;
         }
@@ -424,7 +437,10 @@ impl Tree {
 
     /// Forgets the changes, once storage has written them.
     pub fn clear_changes(&mut self) {
-        self.changes = Changes::default();
+        self.changes = Changes {
+            revision: self.changes.revision,
+            ..Changes::default()
+        };
     }
 
     /// Counts everything as changed, so storage rewrites the whole tree.
@@ -732,17 +748,23 @@ impl Tree {
             // stable; drop them now.
             let mut children = mem::take(&mut self.node_mut(id).children);
             children.retain(|c| self.nodes[c.index()].is_some());
+            // The node's lists are final now. This runs on every load, so it is also
+            // where the room they grew by goes back.
+            children.shrink_to_fit();
             let node = self.node_mut(id);
             node.children = children;
+            node.days.shrink_to_fit();
             let Some(parent) = node.parent else { continue };
             // One with a limit stays, or the limit would go with it.
             if !node.children.is_empty() || node.daily_limit > 0 {
                 continue;
             }
-            let (short, long): (Vec<Day>, Vec<Day>) = mem::take(&mut node.days)
-                .into_iter()
-                .partition(|d| d.active_seconds < threshold);
-            node.days = long;
+            let is_short = |d: &Day| d.active_seconds < threshold;
+            let short: Vec<Day> = node.days.iter().copied().filter(is_short).collect();
+            if !short.is_empty() {
+                node.days.retain(|d| !is_short(d));
+                node.days.shrink_to_fit();
+            }
             let emptied = node.days.is_empty();
             for day in short {
                 self.changes.day_removed(id, day.date);
@@ -773,5 +795,37 @@ impl Iterator for Descendants<'_> {
         self.stack
             .extend(self.tree.node(id).children.iter().rev().copied());
         Some(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn culling_leaves_no_spare_room_in_the_lists() {
+        let mut tree = Tree::new();
+        let date = |day: u32| Date::from_yyyymmdd(20_261_200 + day).unwrap();
+        let day = |on, active_seconds| Day {
+            active_seconds,
+            ..Day::new(date(on))
+        };
+        // Only long days, only short ones, some of each, and none at all.
+        for (name, seconds) in [("a", [90; 5]), ("b", [9; 5]), ("c", [90, 9, 90, 9, 90])] {
+            let id = tree.insert_path(&["app", name]);
+            for (on, seconds) in (1..).zip(seconds) {
+                tree.add_day(id, day(on, seconds));
+            }
+        }
+        tree.insert_path(&["app", "d"]);
+        let stats = tree.cull(60);
+        assert_eq!((stats.days_moved, stats.nodes_removed), (7, 2));
+        let app = tree.find_path(&["app"]).unwrap();
+        assert_eq!(tree.node(app).days().len(), 5);
+        for id in tree.ids() {
+            let node = tree.node(id);
+            assert_eq!(node.days.capacity(), node.days.len());
+            assert_eq!(node.children.capacity(), node.children.len());
+        }
     }
 }

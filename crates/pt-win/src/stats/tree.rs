@@ -1,7 +1,7 @@
 //! The two trees: rows, coloured bars, and selection in the Statistics tab.
 
 use pt_core::stats::graph;
-use pt_core::stats::{self, Accumulation, Filter, View};
+use pt_core::stats::{self, Accumulation, Filter, OpenRow, View};
 use pt_core::{NodeId, Settings, Tree};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -28,17 +28,9 @@ use crate::controls::{
 use crate::theme::{self, Theme};
 
 use super::{
-    EXPANDED, MAIN, PERIOD, Page, SETTING_SELECTION, Stats, TreeItems, VIEW, WM_REPAINT_TREES,
-    invalidate, key_down, retry_if_busy, with, with_ref,
+    EXPANDED, ItemRow, MAIN, PERIOD, Page, SETTING_SELECTION, Stats, TreeItems, VIEW,
+    WM_REPAINT_TREES, invalidate, key_down, retry_if_busy, with, with_ref,
 };
-
-/// One row of a tree, in the order the rows are added, parents first.
-struct FlatRow {
-    parent: Option<usize>,
-    label: String,
-    node: NodeId,
-    expanded: bool,
-}
 
 pub(super) fn custom_draw(dialog: HWND, which: usize, draw: &NMTVCUSTOMDRAW) -> isize {
     match draw.nmcd.dwDrawStage {
@@ -137,7 +129,7 @@ impl Stats {
     /// The node an item of one of the trees stands for, from the item's parameter.
     pub(super) fn item_node(&self, which: usize, param: isize) -> Option<NodeId> {
         let index = usize::try_from(param).ok()?.checked_sub(1)?;
-        self.trees[which].nodes.get(index).copied()
+        Some(self.trees[which].rows.get(index)?.row.node)
     }
 
     /// Accumulates the date range and puts it in the tree and the graph (C++
@@ -185,7 +177,7 @@ impl Stats {
         self.bars = bars;
         self.update_graph_slots();
         self.update_graph_controls();
-        self.fill(MAIN, acc, &rows, scale);
+        self.fill(MAIN, acc, rows, scale);
         // The items are all new ones, so the selection has to be put back onto them.
         self.refresh_selection();
         // The bars were just rebuilt, which is where a selection that fell out of the
@@ -201,8 +193,8 @@ impl Stats {
         invalidate(self.graph);
     }
 
-    /// Puts rows in one of the trees.
-    fn fill(&mut self, which: usize, acc: Accumulation, rows: &[FlatRow], scale: u64) {
+    /// Replaces what one of the trees shows.
+    fn fill(&mut self, which: usize, acc: Accumulation, rows: Vec<OpenRow>, scale: u64) {
         let tree = self.tree_window(which);
         // Emptying the tree reports a selection change that isn't one the user made.
         SETTING_SELECTION.set(true);
@@ -212,23 +204,73 @@ impl Stats {
         self.trees[which] = TreeItems {
             acc: Some(acc),
             scale,
-            nodes: rows.iter().map(|r| r.node).collect(),
+            rows: Vec::with_capacity(rows.len()),
         };
-        let mut items: Vec<HTREEITEM> = Vec::with_capacity(rows.len());
-        for (i, row) in rows.iter().enumerate() {
-            let parent = row.parent.map(|p| items[p]);
-            items.push(tree_insert(
-                tree,
-                parent,
-                &row.label,
-                i as isize + 1,
-                row.expanded,
-            ));
-        }
+        self.insert(which, None, rows);
         // SAFETY: plain messages to our own control.
         unsafe { SendMessageW(tree, WM_SETREDRAW, Some(WPARAM(1)), None) };
         invalidate(tree);
         SETTING_SELECTION.set(false);
+    }
+
+    /// Adds rows to one of the trees, under an item or at the top. Returns their items.
+    fn insert(
+        &mut self,
+        which: usize,
+        under: Option<HTREEITEM>,
+        rows: Vec<OpenRow>,
+    ) -> Vec<HTREEITEM> {
+        let tree = self.tree_window(which);
+        let mut items: Vec<HTREEITEM> = Vec::with_capacity(rows.len());
+        for OpenRow { parent, mut row } in rows {
+            let known = &mut self.trees[which].rows;
+            items.push(tree_insert(
+                tree,
+                parent.map_or(under, |p| Some(items[p])),
+                &std::mem::take(&mut row.label),
+                known.len() as isize + 1,
+                row.expanded,
+                row.has_children,
+            ));
+            let filled = row.expanded;
+            known.push(ItemRow { row, filled });
+        }
+        items
+    }
+
+    /// Adds the rows under an item that is about to open, if they aren't there yet.
+    /// Returns `None` if the app is busy, and the item can't open now.
+    pub(super) fn open_item(&mut self, which: usize, item: HTREEITEM, param: isize) -> Option<()> {
+        let index = usize::try_from(param).ok()?.checked_sub(1)?;
+        let TreeItems { acc, rows, .. } = &self.trees[which];
+        let (acc, ItemRow { row, filled }) = (acc.as_ref()?, rows.get(index)?);
+        if *filled {
+            return Some(());
+        }
+        let rows = app::with(|app| {
+            let tree = &app.db().tree;
+            // An edit may have removed the node, with the news of it still on its way.
+            if tree.get(row.node).is_none() {
+                return Vec::new();
+            }
+            with_view(app.settings(), |view| {
+                let children = stats::child_rows(tree, acc, view, row);
+                stats::open_rows(tree, acc, view, children)
+            })
+        })?;
+        self.trees[which].rows[index].filled = true;
+        let first = self.trees[which].rows.len();
+        let items = self.insert(which, Some(item), rows);
+        if which == MAIN {
+            // Only the new items: the number pad's * opens every row there is, and going
+            // through the whole tree for each is far too much work in a big one.
+            for (&item, known) in items.iter().zip(&self.trees[MAIN].rows[first..]) {
+                if self.selected.contains(&known.row.node) {
+                    tree_set_selected(self.tree, item, true);
+                }
+            }
+        }
+        Some(())
     }
 
     /// The period tree: the selected bar's days, or nothing.
@@ -254,7 +296,7 @@ impl Stats {
         }) else {
             return;
         };
-        self.fill(PERIOD, acc, &rows, scale);
+        self.fill(PERIOD, acc, rows, scale);
     }
 
     pub(super) fn info_tip(&self, param: isize) -> Option<String> {
@@ -349,7 +391,8 @@ impl Stats {
 
     // The selection.
 
-    /// Every item, the ones inside collapsed parents included, with its node.
+    /// Every item there is so far, the ones inside collapsed parents included, with its
+    /// node.
     fn items(&self, which: usize) -> Vec<(HTREEITEM, Option<NodeId>, bool)> {
         let tree = self.tree_window(which);
         let mut all = Vec::new();
@@ -367,12 +410,23 @@ impl Stats {
         all
     }
 
-    /// The selected nodes, in the order the tree lists them.
-    pub(super) fn selected_nodes(&self) -> Vec<NodeId> {
-        self.items(MAIN)
-            .into_iter()
-            .filter_map(|(_, node, _)| node.filter(|n| self.selected.contains(n)))
-            .collect()
+    /// The selected nodes, in the order the tree lists them, the ones inside collapsed
+    /// parents included. `None` if the app is busy.
+    pub(super) fn selected_nodes(&self) -> Option<Vec<NodeId>> {
+        let Some(acc) = self.trees[MAIN]
+            .acc
+            .as_ref()
+            .filter(|_| !self.selected.is_empty())
+        else {
+            return Some(Vec::new());
+        };
+        let mut nodes = app::with(|app| {
+            with_view(app.settings(), |view| {
+                stats::all_rows(&app.db().tree, acc, view)
+            })
+        })?;
+        nodes.retain(|node| self.selected.contains(node));
+        Some(nodes)
     }
 
     /// Puts the highlight on exactly the items whose node is selected.
@@ -477,37 +531,28 @@ impl Stats {
     }
 }
 
-/// The rows of a tree, parents before children, and its bar scale.
+fn with_view<R>(settings: &Settings, f: impl FnOnce(&View) -> R) -> R {
+    EXPANDED.with_borrow(|expanded| {
+        f(&View {
+            min_filter_minutes: settings.min_filter_minutes,
+            fold_level: settings.fold_level,
+            expanded,
+        })
+    })
+}
+
+/// The rows a tree starts with, and its bar scale.
 fn rows_of(
     tree: &Tree,
     acc: &Accumulation,
     settings: &Settings,
     subtree: Option<NodeId>,
-) -> (Vec<FlatRow>, u64) {
-    EXPANDED.with_borrow(|expanded| {
-        let view = View {
-            min_filter_minutes: settings.min_filter_minutes,
-            fold_level: settings.fold_level,
-            expanded,
-        };
-        let Some(top) = stats::top_row_from(tree, acc, &view, subtree.unwrap_or(tree.root()))
-        else {
+) -> (Vec<OpenRow>, u64) {
+    with_view(settings, |view| {
+        let Some(top) = stats::top_row_from(tree, acc, view, subtree.unwrap_or(tree.root())) else {
             return (Vec::new(), 1);
         };
         let scale = stats::bar_scale(tree, acc, &top);
-        let mut rows = Vec::new();
-        let mut stack = vec![(top, None)];
-        while let Some((row, parent)) = stack.pop() {
-            let index = rows.len();
-            let children = stats::child_rows(tree, acc, &view, &row);
-            rows.push(FlatRow {
-                parent,
-                label: row.label,
-                node: row.node,
-                expanded: row.expanded,
-            });
-            stack.extend(children.into_iter().rev().map(|c| (c, Some(index))));
-        }
-        (rows, scale)
+        (stats::open_rows(tree, acc, view, vec![top]), scale)
     })
 }

@@ -18,9 +18,10 @@ use windows::Win32::UI::Controls::{
     TTF_TRACK, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTM_TRACKACTIVATE, TTM_TRACKPOSITION,
     TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, TVGN_CARET, TVGN_CHILD,
     TVGN_NEXT, TVGN_NEXTVISIBLE, TVGN_PARENT, TVGN_ROOT, TVHITTESTINFO, TVHT_ONITEM, TVI_LAST,
-    TVI_ROOT, TVIF_HANDLE, TVIF_PARAM, TVIF_STATE, TVIF_TEXT, TVINSERTSTRUCTW, TVINSERTSTRUCTW_0,
-    TVIS_EXPANDED, TVIS_SELECTED, TVITEMW, TVM_DELETEITEM, TVM_GETITEMRECT, TVM_GETITEMW,
-    TVM_GETNEXTITEM, TVM_HITTEST, TVM_INSERTITEMW, TVM_SELECTITEM, TVM_SETITEMW,
+    TVI_ROOT, TVIF_CHILDREN, TVIF_HANDLE, TVIF_PARAM, TVIF_STATE, TVIF_TEXT, TVINSERTSTRUCTW,
+    TVINSERTSTRUCTW_0, TVIS_EXPANDED, TVIS_SELECTED, TVITEMEXW_CHILDREN, TVITEMW, TVM_DELETEITEM,
+    TVM_GETITEMRECT, TVM_GETITEMW, TVM_GETNEXTITEM, TVM_HITTEST, TVM_INSERTITEMW, TVM_SELECTITEM,
+    TVM_SETITEMW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_SETCURSEL, CW_USEDEFAULT, CreateWindowExW,
@@ -80,13 +81,15 @@ pub fn copy_font(from: HWND, window: HWND) {
 
 // Tree views.
 
-/// Adds an item as the last child of `parent` (the top level for `None`).
+/// Adds an item as the last child of `parent` (the top level for `None`). With
+/// `children`, it has a button to open it even before it has any.
 pub fn tree_insert(
     tree: HWND,
     parent: Option<HTREEITEM>,
     text: &str,
     param: isize,
     expanded: bool,
+    children: bool,
 ) -> HTREEITEM {
     let mut text = wide(text);
     let state = if expanded {
@@ -99,11 +102,12 @@ pub fn tree_insert(
         hInsertAfter: TVI_LAST,
         Anonymous: TVINSERTSTRUCTW_0 {
             item: TVITEMW {
-                mask: TVIF_TEXT | TVIF_STATE | TVIF_PARAM,
+                mask: TVIF_TEXT | TVIF_STATE | TVIF_PARAM | TVIF_CHILDREN,
                 state,
                 stateMask: TVIS_EXPANDED,
                 pszText: PWSTR(text.as_mut_ptr()),
                 lParam: LPARAM(param),
+                cChildren: TVITEMEXW_CHILDREN(i32::from(children)),
                 ..Default::default()
             },
         },

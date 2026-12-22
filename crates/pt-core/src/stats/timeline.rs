@@ -72,6 +72,8 @@ impl Hours {
 pub struct TimeInHours {
     hours: Hours,
     seconds: HashMap<(NodeId, Date), u32>,
+    /// The days it covers, and the tree's [revision](crate::Changes::revision) then.
+    covers: Option<(RangeInclusive<Date>, u64)>,
 }
 
 impl TimeInHours {
@@ -105,7 +107,25 @@ impl TimeInHours {
         TimeInHours {
             hours,
             seconds: seconds.collect(),
+            covers: None,
         }
+    }
+
+    /// Notes that it was worked out from all intervals of `days`, for
+    /// [`is_current`](Self::is_current).
+    pub fn covering(mut self, days: RangeInclusive<Date>, tree: &Tree) -> TimeInHours {
+        self.covers = Some((days, tree.changes().revision()));
+        self
+    }
+
+    /// Whether it holds for `days` as the tree is now, so that the intervals, which can
+    /// be many, needn't be read again.
+    pub fn is_current(&self, days: &RangeInclusive<Date>, tree: &Tree) -> bool {
+        self.covers.as_ref().is_some_and(|(covered, revision)| {
+            *revision == tree.changes().revision()
+                && covered.start() <= days.start()
+                && days.end() <= covered.end()
+        })
     }
 
     /// The hours without any time in them yet, to choose them before it is worked out.
@@ -113,6 +133,7 @@ impl TimeInHours {
         TimeInHours {
             hours,
             seconds: HashMap::new(),
+            covers: None,
         }
     }
 
@@ -450,6 +471,54 @@ mod tests {
         tree.update_days(docs, |d| d.active_seconds /= 2);
         let time = TimeInHours::new(hours(9, 17), &tree, &intervals);
         assert_eq!(time.seconds(docs, monday), 900);
+    }
+
+    #[test]
+    fn time_in_hours_holds_until_the_tree_or_the_days_change() {
+        let mut tree = Tree::new();
+        let node = tree.insert_path(&["app"]);
+        tree.add_day(node, day("2026-12-02", 0, 60));
+        let days = |first, last| date(first)..=date(last);
+        let work_out = |tree: &Tree| {
+            let time = TimeInHours::new(hours(9, 17), tree, &[]);
+            assert!(!time.is_current(&days("2026-12-02", "2026-12-02"), tree));
+            time.covering(days("2026-12-01", "2026-12-03"), tree)
+        };
+        let time = work_out(&tree);
+        assert!(time.is_current(&days("2026-12-01", "2026-12-03"), &tree));
+        assert!(time.is_current(&days("2026-12-02", "2026-12-02"), &tree));
+        assert!(!time.is_current(&days("2026-11-30", "2026-12-03"), &tree));
+        assert!(!time.is_current(&days("2026-12-01", "2026-12-04"), &tree));
+        assert!(
+            !TimeInHours::unknown(hours(9, 17))
+                .is_current(&days("2026-12-02", "2026-12-02"), &tree)
+        );
+        tree.clear_changes();
+        assert!(
+            time.is_current(&days("2026-12-01", "2026-12-03"), &tree),
+            "saving changes nothing"
+        );
+
+        // Also while everything counts as changed, when single changes aren't listed.
+        for everything in [false, true] {
+            if everything {
+                tree.mark_everything_changed();
+            }
+            let edits: [fn(&mut Tree, NodeId); 3] = [
+                |tree, node| tree.add_day(node, day("2026-12-02", 0, 60)),
+                |tree, _| {
+                    tree.insert_path(&["app", "page"]);
+                },
+                |tree, _| {
+                    tree.cull(61);
+                },
+            ];
+            for edit in edits {
+                let time = work_out(&tree);
+                edit(&mut tree, node);
+                assert!(!time.is_current(&days("2026-12-02", "2026-12-02"), &tree));
+            }
+        }
     }
 
     #[test]

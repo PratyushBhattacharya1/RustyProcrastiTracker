@@ -92,6 +92,11 @@ In short:
   capacity in the loaded day lists, which can be returned.
 - The statistics window is slower to open and, at 10x, to close.
 
+Milestone 2 works on the last two, and its benchmark is still to come. Day lists are
+loaded at their exact size. The statistics tree gets the rows under a closed row when it
+is opened, not all of them at once. The time-of-day filter reads the recorded intervals
+again only when the tree or the dates changed.
+
 ## Deliberate differences
 
 - Milestone 2 follows the Windows app theme in the statistics window and app dialogs.

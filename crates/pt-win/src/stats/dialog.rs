@@ -12,9 +12,9 @@ use windows::Win32::UI::Controls::{
     IsDlgButtonChecked, LVIS_FOCUSED, LVN_ENDLABELEDITW, LVN_ITEMCHANGED, LVS_NOSORTHEADER,
     LVS_REPORT, LVS_SHAREIMAGELISTS, LVS_SINGLESEL, NM_CUSTOMDRAW, NMHDR, NMLISTVIEW,
     NMLVDISPINFOW, NMTREEVIEWW, NMTVCUSTOMDRAW, NMTVGETINFOTIPW, NMTVKEYDOWN, TCN_SELCHANGE,
-    TVE_COLLAPSE, TVN_GETINFOTIPW, TVN_ITEMEXPANDEDW, TVN_KEYDOWN, TVN_SELCHANGEDW,
-    TVS_DISABLEDRAGDROP, TVS_HASBUTTONS, TVS_HASLINES, TVS_LINESATROOT, TVS_SHOWSELALWAYS,
-    WC_LISTVIEWW, WC_TREEVIEWW,
+    TVE_COLLAPSE, TVN_GETINFOTIPW, TVN_ITEMEXPANDEDW, TVN_ITEMEXPANDINGW, TVN_KEYDOWN,
+    TVN_SELCHANGEDW, TVS_DISABLEDRAGDROP, TVS_HASBUTTONS, TVS_HASLINES, TVS_LINESATROOT,
+    TVS_SHOWSELALWAYS, WC_LISTVIEWW, WC_TREEVIEWW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
@@ -566,6 +566,18 @@ unsafe fn notify(dialog: HWND, lparam: LPARAM) -> isize {
                 s.refresh_selection();
             });
             0
+        }
+        TVN_ITEMEXPANDINGW if id == IDC_TREE || id == IDC_PERIOD_TREE => {
+            // SAFETY: TVN_ITEMEXPANDING comes with an NMTREEVIEW.
+            let change = unsafe { &*(lparam.0 as *const NMTREEVIEWW) };
+            let which = if id == IDC_TREE { MAIN } else { PERIOD };
+            let (item, param) = (change.itemNew.hItem, change.itemNew.lParam.0);
+            let ready = change.action == TVE_COLLAPSE
+                || with(|s| s.open_item(which, item, param))
+                    .flatten()
+                    .is_some();
+            // Anything but 0 keeps the item as it is, for the user to try again.
+            isize::from(!ready)
         }
         TVN_ITEMEXPANDEDW if id == IDC_TREE => {
             // SAFETY: TVN_ITEMEXPANDED comes with an NMTREEVIEW.

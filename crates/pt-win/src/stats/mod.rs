@@ -25,7 +25,7 @@ use std::collections::HashSet;
 
 use pt_core::stats::graph::{Bar, Period, Slots, Spacing};
 use pt_core::stats::timeline::TimeInHours;
-use pt_core::stats::{self, Accumulation, Filter};
+use pt_core::stats::{self, Accumulation, Filter, Row};
 use pt_core::{Date, NodeId, Tag};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
@@ -86,8 +86,8 @@ pub fn view_filter(app: &App) -> Result<Filter, pt_store::Error> {
     Ok(filter)
 }
 
-/// Works out the time within the filter's hours again, if it has any, for the days from
-/// the first to the last date.
+/// Works out the time within the filter's hours again, if it has any and what it holds
+/// is out of date, for the days from the first to the last date.
 fn update_hours(
     app: &App,
     filter: &mut Filter,
@@ -95,8 +95,13 @@ fn update_hours(
 ) -> Result<(), pt_store::Error> {
     if let Some(time) = &filter.hours {
         let tree = &app.db().tree;
-        let intervals = app.store().intervals(tree, &(dates.0..=dates.1))?;
-        filter.hours = Some(TimeInHours::new(time.hours(), tree, &intervals).into());
+        let days = dates.0..=dates.1;
+        if time.is_current(&days, tree) {
+            return Ok(());
+        }
+        let intervals = app.store().intervals(tree, &days)?;
+        let time = TimeInHours::new(time.hours(), tree, &intervals).covering(days, tree);
+        filter.hours = Some(time.into());
     }
     Ok(())
 }
@@ -184,8 +189,18 @@ struct TreeItems {
     acc: Option<Accumulation>,
     /// The time a full-width bar stands for.
     scale: u64,
-    /// The node of each item: its parameter less one.
-    nodes: Vec<NodeId>,
+    /// The row of each item: the item's parameter less one.
+    rows: Vec<ItemRow>,
+}
+
+/// The row of one item in a tree.
+struct ItemRow {
+    /// Without its label, which the control keeps.
+    row: Row,
+    /// Whether the rows under it are in the tree. A closed row gets them when it is first
+    /// opened: a big database has far more rows than anyone opens, and adding or removing
+    /// them all takes the control a long time.
+    filled: bool,
 }
 
 /// The tabs, in order.

@@ -580,6 +580,10 @@ fn read_days(conn: &Connection, (first, last): (i64, i64)) -> Result<DayRows, Er
     )?;
     let mut rows = stmt.query([first, last])?;
     let mut out = DayRows::default();
+    // One node's days at a time, so that its own list is allocated once at its exact
+    // size. Growing a list per node leaves megabytes unused in a big database.
+    let mut days: Vec<Day> = Vec::new();
+    let mut current = None;
     while let Some(r) = rows.next()? {
         let node = key(r.get(0)?)?;
         let Some(date) = u32::try_from(r.get::<_, i64>(1)?)
@@ -600,10 +604,14 @@ fn read_days(conn: &Connection, (first, last): (i64, i64)) -> Result<DayRows, Er
             right_clicks: count(7)?,
             scroll_wheel: count(8)?,
         };
-        match out.nodes.last_mut() {
-            Some((k, days)) if *k == node => days.push(day),
-            _ => out.nodes.push((node, vec![day])),
+        if let Some(done) = current.replace(node).filter(|&k| k != node) {
+            out.nodes.push((done, days.as_slice().into()));
+            days.clear();
         }
+        days.push(day);
+    }
+    if let Some(last) = current {
+        out.nodes.push((last, days.as_slice().into()));
     }
     Ok(out)
 }
@@ -1070,7 +1078,56 @@ pub fn open_or_import(dir: &Path) -> Result<Opened, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::split_keys;
+    use super::{SaveStats, read_days, schema, split_keys, write_everything};
+    use pt_core::{Date, Day, Tree};
+    use rusqlite::Connection;
+
+    #[test]
+    fn days_are_read_in_order_into_lists_without_spare_room() {
+        let mut tree = Tree::new();
+        let mut expected = Vec::new();
+        for (name, count) in [("one", 1), ("five", 5), ("none", 0), ("nine", 9)] {
+            let id = tree.insert_path(&[name]);
+            for day in 1..=count {
+                let day = Day::new(Date::from_yyyymmdd(20_261_200 + day).unwrap());
+                tree.add_day(id, day);
+            }
+            if name == "nine" {
+                tree.add_day(id, Day::new(Date::from_yyyymmdd(20_270_101).unwrap()));
+            }
+            if count > 0 {
+                expected.push((tree.node(id).key(), tree.node(id).days().to_vec()));
+            }
+        }
+        let mut conn = Connection::open_in_memory().unwrap();
+        schema::init(&conn).unwrap();
+        let tx = conn.transaction().unwrap();
+        write_everything(&tx, &tree, &mut SaveStats::default()).unwrap();
+        // Rows whose date isn't one, as a node's first, last or only row, or in between.
+        let bad = [
+            ("one", 0),
+            ("one", 20_261_301),
+            ("five", 20_261_200),
+            ("none", 20_269_999),
+            ("nine", 20_261_232),
+            ("nine", -1),
+        ];
+        for (name, day) in bad {
+            let key = tree.node(tree.find_path(&[name]).unwrap()).key();
+            tx.execute(
+                "INSERT INTO days VALUES (?1, ?2, 0, 60, 0, 0, 0, 0, 0)",
+                [i64::from(key), day],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        let read = read_days(&conn, (0, i64::from(u32::MAX))).unwrap();
+        assert_eq!(read.nodes, expected);
+        assert_eq!(read.bad_dates, bad.len());
+        for (_, days) in &read.nodes {
+            assert_eq!(days.capacity(), days.len());
+        }
+    }
 
     #[test]
     fn key_ranges_cover_everything_once() {
