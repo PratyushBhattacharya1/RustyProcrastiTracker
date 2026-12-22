@@ -1418,3 +1418,35 @@ fn a_read_only_older_database_is_not_copied() {
     assert!(!error.unwrap().is_damage());
     assert_eq!(file_names(&dir), [DB_FILE]);
 }
+
+#[test]
+fn pt_db_export_reports_intervals_and_leaves_its_input_alone() {
+    let dir = TempDir::new("pt-db-export");
+    let path = dir.path(DB_FILE);
+    let mut db = Database::default();
+    let id = db.tree.insert_path(&["app"]);
+    db.tree.add_day(id, sample("2026-12-20", 600));
+    db.tree.add_interval(interval(id, "2026-12-20", 100, 600));
+    let store = Store::create(&path, &mut db).unwrap();
+    drop(store);
+    let export = |to: &str| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_pt-db"))
+            .arg("export")
+            .args([&path, &dir.path(to)])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(export("new.PT").contains(", 1 intervals"));
+
+    // Reading an older database for its data doesn't upgrade it.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    drop_intervals(&conn);
+    conn.pragma_update(None, "user_version", 5).unwrap();
+    drop(conn);
+    let before = std::fs::read(&path).unwrap();
+    export("old.PT");
+    assert!(std::fs::read(&path).unwrap() == before);
+    assert_eq!(file_names(&dir), [DB_FILE, "new.PT", "old.PT"]);
+}
