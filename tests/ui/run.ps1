@@ -860,9 +860,24 @@ try {
         [Ui]::Post($main, [Ui]::Command, $command, [IntPtr]::Zero)
         [Ui]::Post($main, [Ui]::Command, $command, [IntPtr]::Zero)
         $again = Find-Window '#32770' $title
+        $problems = @()
+        # The second Statistics window frees the tag colors of the hidden one.
+        if ($title -eq 'Statistics View' -and
+            [Ui]::Send((Find-Control $under 1036), 0x1002, 1, [IntPtr]::Zero) -ne [IntPtr]::Zero) { # LVM_GETIMAGELIST
+            $problems += 'its tag list kept an image list that is gone'
+        }
         [Ui]::Post($again, [Ui]::Command, 2, [IntPtr]::Zero)
         Close-Wait $again
         if ([Ui]::Find($app.Id, '#32770', $title) -ne [IntPtr]::Zero) { throw "$title opened twice" }
+        if ($title -eq 'Statistics View') {
+            # Windows can still resize it, for example when the display scale changes.
+            [void][Ui]::Send((Find-Control $under 1079), 5, 0, [IntPtr]::Zero) # WM_SIZE
+            $busy = $app.TotalProcessorTime
+            Start-Sleep -Seconds 2
+            $busy = ($app.TotalProcessorTime - $busy).TotalSeconds
+            if ($busy -gt 1) { $problems += "it kept the app busy for $busy of 2 seconds" }
+        }
+        if ($problems) { throw "With $title closed but still there, $($problems -join ' and ')" }
         [Ui]::Post($limits, [Ui]::Command, 2, [IntPtr]::Zero)
         Close-Wait $limits
         Close-Wait $under
