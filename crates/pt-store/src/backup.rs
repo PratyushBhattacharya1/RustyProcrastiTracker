@@ -11,6 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use pt_core::Date;
+use rusqlite::Connection;
 
 use crate::{DB_FILE, Error, Store};
 
@@ -59,6 +60,36 @@ pub fn latest_backup(dir: &Path) -> io::Result<Option<(Date, PathBuf)>> {
         }
     }
     Ok(latest)
+}
+
+/// Copies the database `conn` has open at `path`, of schema `version`, to a free name
+/// beside it before it is upgraded.
+pub(crate) fn keep_old_version(conn: &Connection, path: &Path, version: i64) -> Result<(), Error> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let copy = (1..)
+        .map(|n| match n {
+            1 => format!("{stem}_BEFORE_UPGRADE_{version}{SUFFIX}"),
+            n => format!("{stem}_BEFORE_UPGRADE_{version}_{n}{SUFFIX}"),
+        })
+        .map(|name| path.with_file_name(name))
+        .find(|p| !p.exists())
+        .expect("some name is free");
+    // Only a complete copy gets the name that says it is one.
+    let tmp = copy.with_extension("sqlite.tmp");
+    remove_if_present(&tmp)?;
+    copy_database(conn, &tmp)?;
+    fs::rename(&tmp, &copy)?;
+    Ok(())
+}
+
+/// Writes a consistent copy of the database `conn` has open to `path`, which must not
+/// exist yet.
+pub(crate) fn copy_database(conn: &Connection, path: &Path) -> Result<(), Error> {
+    let target = path
+        .to_str()
+        .ok_or_else(|| io::Error::other("backup path isn't valid Unicode"))?;
+    conn.execute("VACUUM INTO ?1", [target])?;
+    Ok(())
 }
 
 /// Puts a copy of `backup` in place of the database in `dir`. The database that was

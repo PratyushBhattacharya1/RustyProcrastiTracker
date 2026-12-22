@@ -6,21 +6,24 @@ use std::io::{self, BufWriter, ErrorKind, Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use pt_core::Database;
 use pt_core::stats::{
     Filter,
     reports::{self, Format},
 };
+use pt_core::{Database, Date};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 use crate::legacy::{ExportReport, convert_legacy, export_legacy};
-use crate::{Error, Store, load_all, remove_with_sidecars, schema, with_suffix};
+use crate::{Error, Store, load_all, read_intervals, remove_with_sidecars, schema, with_suffix};
 
 /// The first bytes of every SQLite database file.
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 
 /// Reads a database file without changing it: a ProcrastiTracker SQLite file, or
 /// anything else as a C++ `.PT` file, whatever its name.
+///
+/// Its intervals come along as unsaved changes of the tree, which is where merging and
+/// [`export_database`] look for them.
 ///
 /// Nothing is culled. The C++ app culls a database it merges in with its own culling
 /// setting, so that is the caller's to apply ([`pt_core::Tree::cull`]). Damage is
@@ -51,7 +54,15 @@ pub fn read_database(path: &Path) -> Result<Database, Error> {
         schema::check(&conn)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
         // The connections that help read a large file open it the same way.
-        let (db, _, _) = load_all(&tx, uri.as_deref())?;
+        let (mut db, _, _) = load_all(&tx, uri.as_deref())?;
+        if schema::has_intervals(&tx)? {
+            let every_day = Date::MIN..=Date::MAX;
+            let saved = read_intervals(&tx, &every_day)?;
+            let tree = &mut db.tree;
+            for interval in tree.changes().current_intervals(tree, saved, &every_day) {
+                tree.add_interval(interval);
+            }
+        }
         tx.rollback()?;
         return Ok(db);
     }

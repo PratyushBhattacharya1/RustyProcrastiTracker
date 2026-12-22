@@ -137,7 +137,8 @@ In order. Each line gives the issues it closes, then what it does.
 13. **`m2/intervals`: record when time was spent.** #91 and the start and end times of #8.
     A new table of intervals (node, start, end), written by the tracker as it samples, with
     a run of samples on one node kept as one interval. Day totals stay as they are, so
-    everything else keeps working. An import of a `.PT` file has none.
+    everything else keeps working. An import of a `.PT` file has none. Upgrading an older
+    database keeps a copy of it first.
 14. **`m2/timeline`: a timeline view.** #15 and #27, and the TODO's day view. A tab of the
     statistics window that shows one day's intervals in order, coloured by tag, and a
     time-of-day filter for the tree.
@@ -170,5 +171,5 @@ In order. Each line gives the issues it closes, then what it does.
 1. #57 password protection: not planned unless you want a simple lock on the statistics
    window.
 2. #20 and #63: whether to get a code-signing certificate for the installer.
-3. Interval recording (PR 13): on for everyone, or a setting. Intervals make the database
-   larger; the benchmark will say by how much.
+3. Interval recording (PR 13) is on by default, with a setting to turn it off. Intervals
+   make the database larger; the benchmark will say by how much. Say if it should be off.

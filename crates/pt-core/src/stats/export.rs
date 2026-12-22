@@ -12,10 +12,11 @@
 //!   app prints just its name.
 //! * The report is built without recursion, so no tree is too deep for it.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use super::{Accumulation, Filter, counted, format_duration, format_stats, in_range, stats_parent};
-use crate::{NodeId, Tree};
+use crate::{Interval, NodeId, Tree};
 
 /// The statistics in `acc` as an HTML page: each node's name and numbers, with a table
 /// of its children by time below it. A chain of nodes with one child each is one line.
@@ -96,17 +97,22 @@ fn escape_into(out: &mut String, text: &str) {
 /// flags come along, as in the C++ app, which also keeps a node that has time only
 /// below it, without days of its own.
 ///
+/// `intervals` are the tree's in the filter's dates (or more). Those of the day records
+/// that were kept come along too.
+///
 /// `acc` must be the accumulation of `filter` over `tree`.
-pub fn view_tree(tree: &Tree, filter: &Filter, acc: &Accumulation) -> Tree {
+pub fn view_tree(tree: &Tree, filter: &Filter, acc: &Accumulation, intervals: &[Interval]) -> Tree {
     let counts = counted(tree, filter).counts;
     let mut view = Tree::new();
     let root = tree.root();
     view.set_tag(view.root(), tree.node(root).tag());
     view.set_hidden(view.root(), tree.node(root).is_hidden());
+    let mut kept = HashMap::new();
     let mut pairs = vec![(root, view.root())];
     while let Some((theirs, ours)) = pairs.pop() {
         let node = tree.node(theirs);
         if counts[theirs.index()] {
+            kept.insert(theirs, ours);
             for &day in in_range(node.days(), filter) {
                 view.add_day(ours, day);
             }
@@ -120,6 +126,12 @@ pub fn view_tree(tree: &Tree, filter: &Filter, acc: &Accumulation) -> Tree {
             view.set_tag(mine, c.tag());
             view.set_hidden(mine, c.is_hidden());
             pairs.push((child, mine));
+        }
+    }
+    let dates = filter.first..=filter.last;
+    for interval in intervals.iter().filter(|i| dates.contains(&i.day)) {
+        if let Some(&node) = kept.get(&interval.node) {
+            view.add_interval(Interval { node, ..*interval });
         }
     }
     view
@@ -208,8 +220,26 @@ mod tests {
             ..Filter::default()
         };
         let acc = accumulate(&tree, &filter);
-        let view = view_tree(&tree, &filter, &acc);
+        // Only what belongs to a day record the view keeps comes along.
+        let interval = |node, day| Interval {
+            node,
+            day: date(day),
+            span: crate::Span {
+                start: 1,
+                seconds: 2,
+            },
+        };
+        let intervals = [
+            interval(pr, "2026-12-01"),
+            interval(pr, "2026-12-03"),
+            interval(main, "2026-12-01"),
+        ];
+        let view = view_tree(&tree, &filter, &acc, &intervals);
         let path = |id| tree.path(id);
+        let kept: Vec<_> = view.changes().intervals().collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(view.path(kept[0].node), path(pr));
+        assert_eq!(kept[0].day, date("2026-12-01"));
         let pr2 = view.find_path(&path(pr)).unwrap();
         assert_eq!(view.node(pr2).days().len(), 1);
         assert_eq!(view.node(pr2).days()[0].date, date("2026-12-01"));
@@ -226,7 +256,7 @@ mod tests {
 
         // Hidden nodes come along, flag and all, as long as they have time.
         let acc = accumulate(&tree, &everything());
-        let view = view_tree(&tree, &everything(), &acc);
+        let view = view_tree(&tree, &everything(), &acc, &[]);
         let main2 = view.find_path(&path(main)).unwrap();
         assert!(view.node(main2).is_hidden());
         assert_eq!(view.node_count(), tree.node_count());
@@ -240,7 +270,7 @@ mod tests {
             ..everything()
         };
         let acc = accumulate(&tree, &filter);
-        let view = view_tree(&tree, &filter, &acc);
+        let view = view_tree(&tree, &filter, &acc, &[]);
         let chrome = view.find_path(&["chrome"]).unwrap();
         // chrome has no days of its own and doesn't match, but its child does.
         assert!(view.node(chrome).days().is_empty());

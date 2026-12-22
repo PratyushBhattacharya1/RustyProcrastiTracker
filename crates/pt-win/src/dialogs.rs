@@ -23,7 +23,7 @@ use windows::core::HSTRING;
 
 use crate::app;
 use crate::theme;
-use crate::util::{from_wide, instance, resource};
+use crate::util::{from_wide, instance, resource, tick_ms};
 use crate::window::icon;
 
 const IDD_AWAY: u16 = 102;
@@ -40,7 +40,7 @@ const IDC_VERSION: i32 = 1040;
 const IDC_DONT_TRACK: i32 = 1011;
 
 /// The Advanced Settings controls and the setting each one edits.
-const SETTING_CONTROLS: [(i32, &str); 13] = [
+const SETTING_CONTROLS: [(i32, &str); 14] = [
     (1027, "sample_seconds"),
     (1028, "idle_seconds"),
     (1029, "semi_idle_seconds"),
@@ -54,17 +54,21 @@ const SETTING_CONTROLS: [(i32, &str); 13] = [
     (1036, "day_start_hour"),
     (1075, "capture_counts_as_input"),
     (1076, "discard_idle_tail"),
+    (1080, "record_intervals"),
 ];
 
 /// The settings shown as check boxes; the rest are number boxes.
 fn is_check_box(setting: &str) -> bool {
-    setting.ends_with("_counts_as_input") || setting == "discard_idle_tail"
+    setting.ends_with("_counts_as_input")
+        || matches!(setting, "discard_idle_tail" | "record_intervals")
 }
 
 thread_local! {
     static SETTINGS_OPEN: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
     static ABOUT_OPEN: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
     static AWAY_OPEN: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+    /// When the away time that the open away dialog asks about ended.
+    static AWAY_ENDED_MS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// The away dialog, if it is open, for the message loop's keyboard handling.
@@ -312,6 +316,7 @@ pub fn ask_away(owner: HWND, seconds: u32) {
         // SAFETY: the dialog is still open, or this fails harmlessly.
         let _ = unsafe { DestroyWindow(unanswered) };
     }
+    AWAY_ENDED_MS.set(tick_ms());
     // SAFETY: the template is a resource of this executable and the procedure one of
     // its functions.
     let created = unsafe {
@@ -371,7 +376,9 @@ extern "system" fn away_proc(dialog: HWND, message: u32, wparam: WPARAM, lparam:
                 let seconds = unsafe { GetWindowLongPtrW(dialog, GWLP_USERDATA) };
                 let seconds = u32::try_from(seconds).unwrap_or(0);
                 let text = away_text(&from_wide(&label));
-                app::with(|app| app.record_away(&text, seconds));
+                let ended_ago = tick_ms().saturating_sub(AWAY_ENDED_MS.get()) / 1000;
+                let ended_ago = u32::try_from(ended_ago).unwrap_or(u32::MAX);
+                app::with(|app| app.record_away(&text, seconds, ended_ago));
             }
             // SAFETY: closes this dialog.
             let _ = unsafe { DestroyWindow(dialog) };

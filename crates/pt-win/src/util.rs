@@ -28,12 +28,13 @@ pub fn tick_ms() -> u64 {
     unsafe { GetTickCount64() }
 }
 
-/// The local time now, to the minute.
+/// The local time now.
 pub fn local_now() -> LocalTime {
     // SAFETY: no preconditions.
     let st: SYSTEMTIME = unsafe { GetLocalTime() };
     Date::from_ymd(st.wYear.into(), st.wMonth.into(), st.wDay.into())
         .and_then(|date| LocalTime::new(date, st.wHour.into(), st.wMinute.into()))
+        .map(|time| time.with_second(st.wSecond.into()))
         .expect("GetLocalTime returns a valid time")
 }
 

@@ -12,17 +12,20 @@
 //! in `src/IdleTracker.cpp`. Nothing here reads a clock or a window: the platform layer
 //! does that and passes in what it saw.
 
+use crate::intervals::WallSeconds;
 use crate::split::split_sample;
-use crate::{Database, Date, Day, NodeId, Settings};
+use crate::{Database, Date, Day, Interval, NodeId, Settings, Span};
 
 const MINUTES_PER_DAY: i32 = 24 * 60;
 
-/// A local wall-clock time, to the minute.
+/// A local wall-clock time, to the second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalTime {
     pub date: Date,
     /// Minutes after midnight, 0 to 1439.
     pub minute: u16,
+    /// Seconds into the minute, 0 to 59.
+    pub second: u8,
 }
 
 impl LocalTime {
@@ -31,7 +34,23 @@ impl LocalTime {
         (hour < 24 && minute < 60).then(|| LocalTime {
             date,
             minute: (hour * 60 + minute) as u16,
+            second: 0,
         })
+    }
+
+    /// The same time, `second` seconds into the minute.
+    pub fn with_second(self, second: u32) -> LocalTime {
+        LocalTime {
+            second: second.min(59) as u8,
+            ..self
+        }
+    }
+
+    /// The time as intervals keep it.
+    pub fn wall_seconds(self) -> WallSeconds {
+        i64::from(self.date.days_since_epoch()) * 86_400
+            + i64::from(self.minute) * 60
+            + i64::from(self.second)
     }
 
     /// The same moment counted in days that start `day_start_hour` hours after
@@ -41,19 +60,21 @@ impl LocalTime {
         let minute = i32::from(self.minute) - day_start_hour.min(23) as i32 * 60;
         if minute >= 0 {
             return LocalTime {
-                date: self.date,
                 minute: minute as u16,
+                ..self
             };
         }
         match self.date.add_days(-1) {
             Some(date) => LocalTime {
                 date,
                 minute: (minute + MINUTES_PER_DAY) as u16,
+                ..self
             },
             // 0001-01-01 has no day before it.
             None => LocalTime {
-                date: self.date,
                 minute: 0,
+                second: 0,
+                ..self
             },
         }
     }
@@ -93,8 +114,9 @@ pub enum Hit {
         idle_seconds: u32,
         input: RawInput,
     },
-    /// Time away from the computer, `seconds` long, that the user accounted for.
-    Away { seconds: u32 },
+    /// Time away from the computer, `seconds` long, that the user accounted for. It
+    /// ended `ended_ago` seconds back: answering what it was can take a while.
+    Away { seconds: u32, ended_ago: u32 },
 }
 
 /// Adds a sample or an away period to the database.
@@ -103,9 +125,12 @@ pub enum Hit {
 /// the path, created if needed, gets the time in its record for the day of `at`,
 /// counted from the day start setting; a new record starts at `at`'s minute. A sample
 /// is semi-idle if it was taken more than the semi-idle setting after the last input.
+/// Unless the setting is off, the time also becomes an interval, or makes the last one
+/// longer ([`Tree::extend_interval`](crate::Tree::extend_interval)).
 ///
 /// Returns that node: the root if `text` holds no names, as in the C++ app.
 pub fn record(db: &mut Database, text: &str, at: LocalTime, hit: Hit) -> NodeId {
+    let now = at.wall_seconds();
     let at = at.in_day_starting_at(db.settings.day_start_hour);
     let id = db.tree.insert_path(&split_sample(text));
     let mut day = Day::new(at.date);
@@ -125,9 +150,21 @@ pub fn record(db: &mut Database, text: &str, at: LocalTime, hit: Hit) -> NodeId 
             day.right_clicks = input.right_clicks;
             day.scroll_wheel = input.wheel_notches();
         }
-        Hit::Away { seconds } => day.active_seconds = seconds,
+        Hit::Away { seconds, .. } => day.active_seconds = seconds,
     }
     db.tree.add_day(id, day);
+    match hit {
+        _ if !db.settings.record_intervals => db.tree.end_interval(),
+        Hit::Sample { seconds, .. } => db.tree.extend_interval(id, at.date, now, seconds),
+        Hit::Away { seconds, ended_ago } => db.tree.add_interval(Interval {
+            node: id,
+            day: at.date,
+            span: Span {
+                start: now - i64::from(ended_ago) - i64::from(seconds),
+                seconds,
+            },
+        }),
+    }
     id
 }
 
@@ -327,6 +364,43 @@ mod tests {
         }
     }
 
+    fn away(seconds: u32) -> Hit {
+        Hit::Away {
+            seconds,
+            ended_ago: 0,
+        }
+    }
+
+    #[test]
+    fn samples_become_intervals_of_the_day_they_count_for() {
+        let mut db = Database::default();
+        db.settings.day_start_hour = 4;
+        let input = RawInput::default();
+        // Before 4:00 the time still counts for the day before; the clock time stays.
+        for (minute, second) in [(59, 50), (59, 55)] {
+            let at = at(2026, 12, 20, 3, minute).with_second(second);
+            record(&mut db, "x", at, sample(5, 0, input));
+        }
+        record(&mut db, "x", at(2026, 12, 20, 4, 0), sample(5, 0, input));
+        let intervals: Vec<_> = db
+            .tree
+            .changes()
+            .intervals()
+            .map(|i| (i.day.to_yyyymmdd(), i.span.start, i.span.seconds))
+            .collect();
+        let four = at(2026, 12, 20, 4, 0).wall_seconds();
+        assert_eq!(
+            intervals,
+            [(20_261_219, four - 10, 10), (20_261_220, four, 5)]
+        );
+
+        let mut off = Database::default();
+        off.settings.record_intervals = false;
+        record(&mut off, "x", at(2026, 12, 20, 4, 0), sample(5, 0, input));
+        assert_eq!(off.tree.changes().intervals().count(), 0);
+        assert_eq!(off.tree.shape().active_seconds, 5);
+    }
+
     #[test]
     fn samples_add_up_in_one_record_per_day() {
         let mut db = Database::default();
@@ -364,24 +438,31 @@ mod tests {
         let id = record(
             &mut db,
             AWAY_OTHER,
-            at(2026, 12, 20, 13, 0),
-            Hit::Away { seconds: 600 },
+            at(2026, 12, 20, 13, 0).with_second(30),
+            Hit::Away {
+                seconds: 600,
+                ended_ago: 90,
+            },
         );
         assert_eq!(db.tree.path(id), ["Away", "Other"]);
         let d = db.tree.node(id).days()[0];
         assert_eq!((d.active_seconds, d.semi_idle_seconds, d.keys), (600, 0, 0));
         assert_eq!(away_text("Reading"), "Away : Reading");
+        // The answer came 90 seconds after the time away ended.
+        let intervals: Vec<_> = db.tree.changes().intervals().collect();
+        assert_eq!(intervals.len(), 1);
+        assert_eq!((intervals[0].node, intervals[0].day), (id, d.date));
+        assert_eq!(
+            intervals[0].span.end(),
+            at(2026, 12, 20, 12, 59).wall_seconds()
+        );
+        assert_eq!(intervals[0].span.seconds, 600);
     }
 
     #[test]
     fn text_without_names_lands_on_the_root() {
         let mut db = Database::default();
-        let id = record(
-            &mut db,
-            " - ",
-            at(2026, 1, 1, 0, 0),
-            Hit::Away { seconds: 1 },
-        );
+        let id = record(&mut db, " - ", at(2026, 1, 1, 0, 0), away(1));
         assert_eq!(id, db.tree.root());
     }
 
@@ -404,12 +485,7 @@ mod tests {
 
         let mut db = Database::default();
         db.settings.day_start_hour = 4;
-        let id = record(
-            &mut db,
-            "x",
-            at(2026, 3, 1, 3, 30),
-            Hit::Away { seconds: 1 },
-        );
+        let id = record(&mut db, "x", at(2026, 3, 1, 3, 30), away(1));
         let d = db.tree.node(id).days()[0];
         assert_eq!(d.date, Date::from_ymd(2026, 2, 28).unwrap());
         assert_eq!(d.first_minute, 23 * 60 + 30);

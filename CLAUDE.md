@@ -85,6 +85,9 @@ How data flows, which takes several files to see:
 - **Change tracking:** every `Tree` mutation records what it touched in `Changes`. `Store::save`
   writes only those rows, in one transaction, and clears `Changes` after the commit. A new
   mutation that doesn't record its changes is silently lost on the next save.
+- **Intervals** (`pt_core::intervals`) say when time was spent. The tree holds only the unsaved
+  ones, in `Changes`, with the edits the saved ones still need. An edit that moves or drops a
+  day record must do the same to its intervals. `Store::intervals` reads a range of days.
 - **Loading:** `pt_store::open_or_import(dir)` opens `db.sqlite`. The first time, it creates it
   from `db.PT` in the same folder (never modifying `db.PT`), or starts empty. `TreeBuilder` puts
   the tree back together from rows and repairs damage (orphans, stray days, bad keys). It
