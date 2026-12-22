@@ -16,6 +16,7 @@ Add-Type -Path (Join-Path $PSScriptRoot 'Win32.cs') -ReferencedAssemblies 'Acces
 [void][Ui]::SetProcessDPIAware()
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 if ($ScreenshotDir) { [void](New-Item -ItemType Directory -Force -Path $ScreenshotDir) }
 
 function Run-Tool([string]$Exe, [string[]]$Arguments) {
@@ -126,6 +127,84 @@ function Save-DesktopScreenshot([string]$Name) {
         $bitmap.Save((Join-Path (Resolve-Path -LiteralPath $ScreenshotDir).Path "$Name.png"))
     }
     finally { $bitmap.Dispose() }
+}
+
+# The notification center if it is open: a window of the shell's that takes the focus.
+function Get-NotificationCenter {
+    $window = [Ui]::GetForegroundWindow()
+    if ($window -eq [IntPtr]::Zero) { return }
+    $owner = Get-Process -Id ([Ui]::ProcessId($window)) -ErrorAction SilentlyContinue
+    if ($owner -and $owner.ProcessName -eq 'ShellExperienceHost') { $window }
+}
+
+function Open-NotificationCenter {
+    [Ui]::PressKey(0x4E, $true) # Win+N
+    for ($i = 0; $i -lt 50; $i++) {
+        Start-Sleep -Milliseconds 100
+        $window = Get-NotificationCenter
+        if ($window) {
+            Start-Sleep -Seconds 1 # It slides in.
+            return [Windows.Automation.AutomationElement]::FromHandle($window)
+        }
+    }
+    Write-Host 'The notification center did not open'
+}
+
+function Close-NotificationCenter([IntPtr]$FocusAfter) {
+    # Escape would close the app's window if the center weren't in front.
+    for ($i = 0; $i -lt 5 -and (Get-NotificationCenter); $i++) {
+        [Ui]::PressKey(0x1B, $false)
+        Start-Sleep -Milliseconds 500
+    }
+    for ($i = 0; $i -lt 20 -and [Ui]::GetForegroundWindow() -ne $FocusAfter; $i++) {
+        [Ui]::Activate($FocusAfter)
+        Start-Sleep -Milliseconds 100
+    }
+}
+
+# CI's runners have Do Not Disturb on, which hides notifications. This turns it off there.
+# No step needs that to work, so here and in Show-Notification whatever goes wrong is
+# printed and nothing more.
+function Enable-Notifications([IntPtr]$FocusAfter) {
+    if (-not $env:CI) { return }
+    try {
+        $center = Open-NotificationCenter
+        if ($center) {
+            $toggles = New-Object Windows.Automation.PropertyCondition(
+                [Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty, $true)
+            foreach ($button in $center.FindAll([Windows.Automation.TreeScope]::Descendants, $toggles)) {
+                $toggle = $button.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+                Write-Host "Notification center button '$($button.Current.Name)': $($toggle.Current.ToggleState)"
+                if ($button.Current.Name -like '*disturb*' -and $toggle.Current.ToggleState -eq 'On') {
+                    $toggle.Toggle()
+                    Start-Sleep -Seconds 1
+                    Write-Host "Do Not Disturb is now $($toggle.Current.ToggleState)"
+                }
+            }
+        }
+    }
+    catch { Write-Host "Turning Do Not Disturb off failed: $_" }
+    Close-NotificationCenter $FocusAfter
+}
+
+# Saves a picture of the desktop while the notification should show, and then looks for it
+# in the notification center, which keeps it.
+function Show-Notification([string]$Title, [string]$Name, [IntPtr]$FocusAfter) {
+    if (-not $env:CI) { return }
+    try {
+        Save-DesktopScreenshot $Name
+        $center = Open-NotificationCenter
+        if ($center) {
+            $all = [Windows.Automation.Condition]::TrueCondition
+            $names = $center.FindAll([Windows.Automation.TreeScope]::Descendants, $all) |
+                ForEach-Object { $_.Current.Name }
+            $matching = @($names | Where-Object { $_ -like "*$Title*" }).Count
+            Write-Host "Notification center: $matching of $(@($names).Count) elements name '$Title'"
+            Save-DesktopScreenshot "$Name-center"
+        }
+    }
+    catch { Write-Host "Looking for the notification failed: $_" }
+    Close-NotificationCenter $FocusAfter
 }
 
 # These use the open Statistics window's $stats, $tree, $tabs, $graph and $restore.
@@ -438,7 +517,9 @@ try {
     $strip = Find-Control $stats 1086
     $summary = Find-Control $stats 1085
     $priorDay = '0:10:00 tracked, from 10:00:00 to 10:10:00'
-    [Ui]::Text((Find-Control $stats 1019), '')
+    # Soon after midnight the away time above began on the prior day, so leave it out there.
+    $text = Find-Control $stats 1019
+    [Ui]::Text($text, 'UI fixture')
     Select-Combo $stats 1039 1 # Yesterday
     [Ui]::ClickTab($tabs, 'Timeline')
     [void](Wait-For 'the timeline to show' { [Ui]::IsWindowVisible($rows) })
@@ -453,18 +534,44 @@ try {
     [void](Wait-For 'a click on the strip to select its row' {
         [Ui]::Send($rows, 0x100C, -1, [IntPtr]1).ToInt32() -eq 0 # LVM_GETNEXTITEM, LVNI_FOCUSED
     })
-    [Ui]::Post((Find-Control $stats 1083), [Ui]::Click, 0, [IntPtr]::Zero) # Next day
+    [Ui]::Text($text, '')
+    [void][Ui]::Send($stats, [Ui]::Command, 1083, [IntPtr]::Zero) # Next day
     [void](Wait-For 'the time tracked today' {
         [Ui]::ReadText($summary) -ne $priorDay -and
         [Ui]::Send($rows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -gt 1
     })
     Save-Screenshot $stats 'timeline'
+    $programs = [Ui]::Send($rows, 0x1004, 0, [IntPtr]::Zero).ToInt32()
     Select-Combo $stats 1084 1 # By window
+    [void](Wait-For 'the windows of one program to get rows of their own' {
+        [Ui]::Send($rows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -gt $programs
+    })
     Save-Screenshot $stats 'timeline-windows'
-    [Ui]::Post((Find-Control $stats 1081), [Ui]::Click, 0, [IntPtr]::Zero) # Previous day
+    [Ui]::Text($text, 'UI fixture')
+    [void][Ui]::Send($stats, [Ui]::Command, 1081, [IntPtr]::Zero) # Previous day
     [void](Wait-For 'the prior day to return' { [Ui]::ReadText($summary) -eq $priorDay })
+
+    Write-Host 'The timeline fits a small window'
+    $size = [Ui]::WindowSize($stats)
+    $scale = [Ui]::GetDpiForWindow($stats) / 96
+    $problems = @()
+    [Ui]::Resize($stats, [int](900 * $scale), [int](300 * $scale))
+    [Ui]::Text($text, '')
+    [void][Ui]::Send($stats, [Ui]::Command, 1083, [IntPtr]::Zero) # Next day
+    [void](Wait-For 'more rows than fit' { [Ui]::HasStyle($rows, 0x00200000) }) # WS_VSCROLL
+    [void][Ui]::Send($stats, 0, 0, [IntPtr]::Zero) # Wait for the list to be laid out.
+    Save-Screenshot $stats 'timeline-low'
+    if ([Ui]::HasStyle($rows, 0x00100000)) { # WS_HSCROLL
+        $problems += 'the vertical scroll bar brought a horizontal one along'
+    }
+    [Ui]::Resize($stats, [int](400 * $scale), [int](300 * $scale)) # As small as dragging makes it.
+    Save-Screenshot $stats 'timeline-small'
+    $misplaced = [Ui]::Misplaced($stats, 1081..1087)
+    if ($misplaced) { $problems += "controls $misplaced are cut off or overlap" }
+    if ($problems) { throw "In a small window, $($problems -join ' and ')" }
+    [Ui]::Resize($stats, $size[0], $size[1])
     Select-Combo $stats 1039 10 # All Time
-    [Ui]::Text((Find-Control $stats 1019), $search)
+    [Ui]::Text($text, $search)
     [void](Wait-For 'the text filter to leave nothing of today' {
         [Ui]::Send($rows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -eq 0
     })
@@ -475,6 +582,7 @@ try {
     })
 
     Write-Host 'Set, list, change and remove a daily limit'
+    Enable-Notifications $stats
     $limited = 'UI fixture this day'
     [Ui]::Text((Find-Control $stats 1019), '')
     [void](Wait-For 'a row to set a limit on' { [Ui]::SelectTreeRow($tree, $limited) })
@@ -486,7 +594,7 @@ try {
     Close-Wait $question
     # The row has 10 minutes today, so the next sample announces the limit.
     if ($env:CI) { Start-Sleep -Seconds 3 }
-    Save-DesktopScreenshot 'limit-notification'
+    Show-Notification 'Daily limit reached' 'limit-notification' $stats
     [Ui]::Post($main, [Ui]::Command, 0x444C, [IntPtr]::Zero) # DL
     $limits = Find-Window '#32770' 'Daily Limits'
     $limitRows = Find-Control $limits 1090
@@ -502,6 +610,33 @@ try {
     Close-Wait $question
     [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
     Run-Tool $python @($dbScript, 'limits', $db, $limited, '90')
+
+    Write-Host 'Daily Limits keeps up with Statistics beside it'
+    $deleted = 'UI fixture prior day'
+    [void](Wait-For 'a second row to set a limit on' { [Ui]::SelectTreeRow($tree, $deleted) })
+    [Ui]::Post($stats, [Ui]::Command, 0x4C49, [IntPtr]::Zero) # LI
+    $question = Find-Window '#32770' 'Daily Limit'
+    [Ui]::Text((Find-Control $question 1048), '45')
+    [Ui]::Post($question, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $question
+    [void](Wait-For 'the second limit to be listed' {
+        [Ui]::Activate($limits)
+        [Ui]::Send($limitRows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -eq 2
+    })
+    [Ui]::Post($stats, [Ui]::Command, 0x444C, [IntPtr]::Zero) # DL, here Delete Nodes
+    $confirm = Find-Window '#32770' 'Delete Nodes'
+    [Ui]::Post($confirm, [Ui]::Command, 1, (Find-Control $confirm 1))
+    Close-Wait $confirm
+    [void](Wait-For 'the node to be deleted' { [Ui]::VisibleTreeRows($tree, $deleted) -eq 0 })
+    # Its row is the selected one. Without a click the list isn't activated, so it doesn't
+    # refresh before it gets the command.
+    [Ui]::Post($limits, [Ui]::Command, 1091, [IntPtr]::Zero) # Change
+    [void](Wait-For 'the row of the deleted node to go away' {
+        [Ui]::Send($limitRows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -eq 1
+    })
+    if ([Ui]::Find($app.Id, '#32770', 'Daily Limit') -ne [IntPtr]::Zero) {
+        throw 'Change asked for the limit of a deleted node'
+    }
     [Ui]::Post((Find-Control $limits 1092), [Ui]::Click, 0, [IntPtr]::Zero) # Remove
     [void](Wait-For 'the limit to leave the list' {
         [Ui]::Send($limitRows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -eq 0
@@ -633,11 +768,28 @@ try {
     [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
     Close-Wait $stats
 
-    Write-Host 'Tray left click opens Statistics and pause stops new samples'
+    Write-Host 'Tray left click opens Statistics'
     [Ui]::Post($main, 0x0401, 1, [IntPtr]0x0202) # WM_TRAY, WM_LBUTTONUP
     $stats = Find-Window '#32770' 'Statistics View'
     [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
     Close-Wait $stats
+
+    Write-Host 'A notification click opens Statistics, and Daily Limits opens again after closing'
+    [Ui]::Post($main, [Ui]::Command, 0x444C, [IntPtr]::Zero) # DL
+    $limits = Find-Window '#32770' 'Daily Limits'
+    [Ui]::Post($main, 0x0401, 1, [IntPtr]0x0405) # WM_TRAY, NIN_BALLOONUSERCLICK
+    $stats = Find-Window '#32770' 'Statistics View'
+    [Ui]::Post($limits, [Ui]::Command, 2, [IntPtr]::Zero)
+    [void](Wait-For 'Daily Limits to hide' { -not [Ui]::IsWindowVisible($limits) })
+    [Ui]::Post($main, [Ui]::Command, 0x444C, [IntPtr]::Zero) # DL
+    $again = Find-Window '#32770' 'Daily Limits'
+    [Ui]::Post($again, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $again
+    [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $stats
+    Close-Wait $limits
+
+    Write-Host 'Pause stops new samples'
     [void][Ui]::Send($main, [Ui]::Command, 0x504D, [IntPtr]::Zero) # PM
     $sample = [Windows.Forms.Form]::new()
     $sample.Text = "PT UI paused $token"

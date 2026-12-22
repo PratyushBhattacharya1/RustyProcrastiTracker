@@ -85,6 +85,8 @@ pub(super) struct Navigation {
 pub(super) struct GraphBrushes {
     pub frame: HBRUSH,
     pub background: HBRUSH,
+    /// Thin lines on the background.
+    pub line: HBRUSH,
     /// Behind what is selected, and around it.
     pub selection: HBRUSH,
     pub outline: HBRUSH,
@@ -376,18 +378,21 @@ impl Stats {
                 Theme::Light => GraphBrushes {
                     frame: self.grey.0,
                     background: self.white.0,
+                    line: self.grey.0,
                     selection: self.selected_brush.0,
                     outline: HBRUSH(GetStockObject(BLACK_BRUSH).0),
                 },
                 Theme::Dark => theme::DARK.with(|colors| GraphBrushes {
                     frame: colors.background.0,
                     background: colors.surface.0,
+                    line: colors.border.0,
                     selection: colors.selected.0,
                     outline: colors.accent.0,
                 }),
                 Theme::HighContrast => GraphBrushes {
                     frame: GetSysColorBrush(COLOR_WINDOWTEXT),
                     background: GetSysColorBrush(COLOR_WINDOW),
+                    line: GetSysColorBrush(COLOR_WINDOWTEXT),
                     selection: GetSysColorBrush(COLOR_WINDOW),
                     outline: GetSysColorBrush(COLOR_HIGHLIGHT),
                 },
@@ -404,6 +409,7 @@ impl Stats {
             background,
             selection,
             outline,
+            ..
         } = self.graph_brushes(theme);
         // SAFETY: the paint DC of our own window, for the length of WM_PAINT.
         unsafe {
