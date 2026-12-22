@@ -32,6 +32,7 @@ pub struct Node {
     pub(crate) days: Vec<Day>,
     pub(crate) tag: usize,
     pub(crate) hidden: bool,
+    pub(crate) daily_limit: u16,
 }
 
 impl Node {
@@ -44,6 +45,7 @@ impl Node {
             days: Vec::new(),
             tag: 0,
             hidden: false,
+            daily_limit: 0,
         }
     }
 
@@ -90,6 +92,12 @@ impl Node {
         self.hidden
     }
 
+    /// Minutes a day to spend here and below before the user is told; 0 is no limit
+    /// (see [`crate::limits`]).
+    pub fn daily_limit(&self) -> u16 {
+        self.daily_limit
+    }
+
     pub fn is_leaf(&self) -> bool {
         self.children.is_empty()
     }
@@ -126,7 +134,7 @@ impl Changes {
         self.everything
     }
 
-    /// Nodes that are new or whose name, parent, tag or hidden flag changed.
+    /// Nodes that are new or whose name, parent, tag, hidden flag or limit changed.
     pub fn nodes(&self) -> impl ExactSizeIterator<Item = NodeId> + '_ {
         self.nodes.iter().copied()
     }
@@ -547,6 +555,15 @@ impl Tree {
         }
     }
 
+    /// Sets [`Node::daily_limit`].
+    pub fn set_daily_limit(&mut self, id: NodeId, minutes: u16) {
+        let node = self.node_mut(id);
+        if node.daily_limit != minutes {
+            node.daily_limit = minutes;
+            self.changes.node(id);
+        }
+    }
+
     /// Removes the node and everything below it. Returns false, changing nothing, for
     /// the root or a node that is already gone.
     pub fn remove(&mut self, id: NodeId) -> bool {
@@ -578,7 +595,8 @@ impl Tree {
     /// name, merges into that one the same way.
     ///
     /// The C++ app's `node::merge` copies the children it moves into fresh nodes, so
-    /// they lose their tags and hidden flags; here they keep them.
+    /// they lose their tags and hidden flags; here they keep them. A node without a
+    /// daily limit gets that of the one merged into it.
     pub fn merge_into(&mut self, src: NodeId, dst: NodeId) -> Result<(), MergeError> {
         if self.get(src).is_none() || self.get(dst).is_none() {
             return Err(MergeError::Removed);
@@ -596,6 +614,9 @@ impl Tree {
         let mut pairs = vec![(src, dst)];
         let mut merged = Vec::new();
         while let Some((s, d)) = pairs.pop() {
+            if self.node(d).daily_limit == 0 {
+                self.set_daily_limit(d, self.node(s).daily_limit);
+            }
             for day in mem::take(&mut self.node_mut(s).days) {
                 self.add_day(d, day);
                 self.move_intervals(day.date, s, d);
@@ -689,7 +710,8 @@ impl Tree {
     ///   `threshold` active seconds into its parent's record for that date.
     /// * A leaf left without records is removed, so its parent may become a leaf and
     ///   get the same treatment in the same pass.
-    /// * The root stays as it is.
+    /// * The root stays as it is, and so does a node with a daily limit, which the C++
+    ///   app doesn't have.
     ///
     /// No time or count is lost, only moved up, and a second pass changes nothing.
     /// The C++ app goes through children in hash table order; when a parent has no
@@ -713,7 +735,8 @@ impl Tree {
             let node = self.node_mut(id);
             node.children = children;
             let Some(parent) = node.parent else { continue };
-            if !node.children.is_empty() {
+            // One with a limit stays, or the limit would go with it.
+            if !node.children.is_empty() || node.daily_limit > 0 {
                 continue;
             }
             let (short, long): (Vec<Day>, Vec<Day>) = mem::take(&mut node.days)

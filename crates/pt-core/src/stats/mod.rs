@@ -616,7 +616,7 @@ pub fn stats_parent(tree: &Tree, id: NodeId) -> NodeId {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn date(s: &str) -> Date {

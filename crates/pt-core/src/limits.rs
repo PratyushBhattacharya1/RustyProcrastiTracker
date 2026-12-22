@@ -1,0 +1,396 @@
+//! Daily limits on nodes and tags: how much of each is used, and when one is reached.
+//!
+//! A limit is kept on what it is for ([`Node::daily_limit`](crate::Node::daily_limit)
+//! and [`Tag::daily_limit`](crate::Tag::daily_limit)), in minutes per tracking day.
+
+use std::collections::HashMap;
+
+use crate::stats::format_duration;
+use crate::{Database, Date, NodeId};
+
+/// The highest limit: a whole day.
+pub const MAX_DAILY_LIMIT: u16 = 24 * 60;
+
+/// What a limit is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    /// All time that counts for the tag in this slot, also where nodes inherit it.
+    Tag(usize),
+    /// The node's own time and that of everything below it.
+    Node(NodeId),
+}
+
+/// A limit and how much of it a day has used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit {
+    pub target: Target,
+    pub minutes: u16,
+    pub used_seconds: u64,
+}
+
+impl Limit {
+    fn seconds(self) -> u64 {
+        u64::from(self.minutes) * 60
+    }
+}
+
+/// All limits, those on tags first, with what `day` has used of them. Hidden nodes
+/// count too.
+pub fn limits(db: &Database, day: Date) -> Vec<Limit> {
+    let tree = &db.tree;
+    let tags = &db.settings.tags;
+    let mut of_tags = vec![0u64; tags.len()];
+    // Each with the place of the closest limit above it, whose time includes its own.
+    let mut nodes: Vec<(Limit, Option<usize>)> = Vec::new();
+    let mut stack = vec![(tree.root(), 0, None)];
+    while let Some((id, inherited, mut closest)) = stack.pop() {
+        let node = tree.node(id);
+        let tag = if node.tag() == 0 {
+            inherited
+        } else {
+            node.tag()
+        };
+        if node.daily_limit() > 0 {
+            let limit = Limit {
+                target: Target::Node(id),
+                minutes: node.daily_limit(),
+                used_seconds: 0,
+            };
+            nodes.push((limit, closest));
+            closest = Some(nodes.len() - 1);
+        }
+        if let Some(day) = node.day(day) {
+            let seconds = u64::from(day.active_seconds);
+            if let Some(used) = of_tags.get_mut(tag) {
+                *used += seconds;
+            }
+            if let Some(i) = closest {
+                nodes[i].0.used_seconds += seconds;
+            }
+        }
+        let children = node.children().iter().rev();
+        stack.extend(children.map(|&child| (child, tag, closest)));
+    }
+    // A node comes after everything it is in, so this passes each time all the way up.
+    for i in (0..nodes.len()).rev() {
+        let (limit, above) = nodes[i];
+        if let Some(above) = above {
+            nodes[above].0.used_seconds += limit.used_seconds;
+        }
+    }
+    let of_tags = tags.iter().zip(of_tags).enumerate();
+    of_tags
+        .filter(|(_, (tag, _))| tag.daily_limit > 0)
+        .map(|(slot, (tag, used_seconds))| Limit {
+            target: Target::Tag(slot),
+            minutes: tag.daily_limit,
+            used_seconds,
+        })
+        .chain(nodes.into_iter().map(|(limit, _)| limit))
+        .collect()
+}
+
+/// What a limit is called: the tag's name, or the node's path.
+pub fn name(db: &Database, target: Target) -> String {
+    match target {
+        Target::Tag(slot) => {
+            let tag = db.settings.tags.get(slot);
+            format!("Tag {}", tag.map_or("", |tag| &tag.name))
+        }
+        Target::Node(id) if id == db.tree.root() => "Everything".to_owned(),
+        Target::Node(id) => db.tree.path(id).join(" - "),
+    }
+}
+
+/// Sets a limit in minutes; 0 removes it. Returns whether that changed anything.
+pub fn set(db: &mut Database, target: Target, minutes: u16) -> bool {
+    let minutes = minutes.min(MAX_DAILY_LIMIT);
+    match target {
+        Target::Tag(slot) => {
+            let tag = db.settings.tags.get_mut(slot);
+            tag.is_some_and(|tag| std::mem::replace(&mut tag.daily_limit, minutes) != minutes)
+        }
+        Target::Node(id) => {
+            let current = db.tree.get(id).map(|node| node.daily_limit());
+            db.tree
+                .get(id)
+                .is_some()
+                .then(|| db.tree.set_daily_limit(id, minutes));
+            current.is_some_and(|current| current != minutes)
+        }
+    }
+}
+
+/// Reads a limit as typed: minutes such as `90`, or hours and minutes such as `1:30`.
+/// `None` if it is neither, or more than a day.
+pub fn parse_minutes(text: &str) -> Option<u16> {
+    let number = |text: &str| {
+        let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        digits.then(|| text.parse::<u16>().ok()).flatten()
+    };
+    let minutes = match text.trim().split_once(':') {
+        Some((hours, minutes)) => {
+            let minutes = number(minutes).filter(|&minutes| minutes < 60)?;
+            number(hours)?.checked_mul(60)?.checked_add(minutes)?
+        }
+        None => number(text.trim())?,
+    };
+    (minutes <= MAX_DAILY_LIMIT).then_some(minutes)
+}
+
+/// The longest name in a notification, in characters.
+const MAX_NAME: usize = 80;
+
+/// The notification about limits that were just reached: a line for each.
+pub fn announcement(db: &Database, reached: &[Limit]) -> String {
+    let line = |limit: &Limit| {
+        let mut name = name(db, limit.target);
+        if let Some((end, _)) = name.char_indices().nth(MAX_NAME) {
+            name.truncate(end);
+            name.push('…');
+        }
+        format!("{name}: {} today", format_duration(limit.used_seconds, 2))
+    };
+    let lines: Vec<String> = reached.iter().map(line).collect();
+    lines.join("\n")
+}
+
+/// Notices when recorded time reaches a limit, once per limit and day.
+#[derive(Debug)]
+pub struct Watch {
+    day: Date,
+    /// The limits already reached on that day, by their minutes.
+    reached: HashMap<Target, u16>,
+    /// How much more time no limit can be reached in. Until then there is no need to
+    /// go through the tree.
+    spare_seconds: u64,
+}
+
+impl Watch {
+    /// Starts watching on `day`. The limits it has reached by now are old news: another
+    /// run of the app announced them.
+    pub fn new(db: &Database, day: Date) -> Watch {
+        let mut watch = Watch {
+            day,
+            reached: HashMap::new(),
+            spare_seconds: 0,
+        };
+        watch.check(db);
+        watch
+    }
+
+    /// To be called when something other than recorded time may have changed: a limit,
+    /// tags, or time that was edited.
+    pub fn changed(&mut self) {
+        self.spare_seconds = 0;
+    }
+
+    /// Returns the limits that `seconds` just recorded on `day` reached.
+    pub fn recorded(&mut self, db: &Database, day: Date, seconds: u32) -> Vec<Limit> {
+        if self.day != day {
+            self.day = day;
+            self.reached.clear();
+            self.spare_seconds = 0;
+        }
+        self.spare_seconds = self.spare_seconds.saturating_sub(seconds.into());
+        if self.spare_seconds > 0 {
+            return Vec::new();
+        }
+        self.check(db)
+    }
+
+    fn check(&mut self, db: &Database) -> Vec<Limit> {
+        let mut limits = limits(db, self.day);
+        self.reached
+            .retain(|target, _| limits.iter().any(|limit| limit.target == *target));
+        self.spare_seconds = u64::MAX;
+        limits.retain(
+            |limit| match limit.seconds().checked_sub(limit.used_seconds) {
+                None | Some(0) => {
+                    self.reached.insert(limit.target, limit.minutes) != Some(limit.minutes)
+                }
+                Some(left) => {
+                    self.spare_seconds = self.spare_seconds.min(left);
+                    self.reached.remove(&limit.target);
+                    false
+                }
+            },
+        );
+        limits
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stats::tests::{date, day};
+
+    const TODAY: &str = "2026-12-22";
+
+    /// chrome (surfing) - docs (work), chrome - video, editor; 10 minutes each today and
+    /// more on the day before.
+    fn sample() -> (Database, [NodeId; 4]) {
+        let mut db = Database::default();
+        let docs = db.tree.insert_path(&["chrome", "docs"]);
+        let video = db.tree.insert_path(&["chrome", "video"]);
+        let editor = db.tree.insert_path(&["editor"]);
+        let chrome = db.tree.find_path(&["chrome"]).unwrap();
+        db.tree.set_tag(chrome, 3);
+        db.tree.set_tag(docs, 1);
+        for id in [docs, video, editor] {
+            db.tree.add_day(id, day("2026-12-21", 0, 9000));
+            db.tree.add_day(id, day(TODAY, 0, 600));
+        }
+        (db, [chrome, docs, video, editor])
+    }
+
+    #[test]
+    fn limits_add_up_branches_and_effective_tags_of_one_day() {
+        let (mut db, [chrome, docs, ..]) = sample();
+        assert!(limits(&db, date(TODAY)).is_empty());
+        let root = db.tree.root();
+        for (target, minutes) in [
+            (Target::Node(docs), 5),
+            (Target::Node(chrome), 60),
+            (Target::Node(root), 120),
+            (Target::Tag(3), 30),
+            (Target::Tag(0), 45),
+        ] {
+            assert!(set(&mut db, target, minutes));
+            assert!(!set(&mut db, target, minutes));
+        }
+        let used = |day: &str| {
+            let limits = limits(&db, date(day));
+            let used = limits.iter().map(|l| (l.target, l.minutes, l.used_seconds));
+            used.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            used(TODAY),
+            [
+                (Target::Tag(0), 45, 600),
+                (Target::Tag(3), 30, 600),
+                (Target::Node(root), 120, 1800),
+                (Target::Node(chrome), 60, 1200),
+                (Target::Node(docs), 5, 600),
+            ]
+        );
+        assert!(used("2026-12-20").iter().all(|&(_, _, used)| used == 0));
+        assert_eq!(name(&db, Target::Node(docs)), "chrome - docs");
+        assert_eq!(name(&db, Target::Node(root)), "Everything");
+        assert_eq!(name(&db, Target::Tag(3)), "Tag surfing");
+        // Nothing to set on what is gone.
+        db.tree.remove(docs);
+        assert!(!set(&mut db, Target::Node(docs), 9));
+        assert!(!set(&mut db, Target::Tag(99), 9));
+    }
+
+    #[test]
+    fn a_limit_is_announced_once_a_day_when_time_reaches_it() {
+        let (mut db, [chrome, _, video, editor]) = sample();
+        set(&mut db, Target::Node(editor), 10);
+        set(&mut db, Target::Node(chrome), 21);
+        let mut watch = Watch::new(&db, date(TODAY));
+        let mut record = |watch: &mut Watch, db: &mut Database, id, on: &str, seconds| {
+            db.tree.add_day(id, day(on, 0, seconds));
+            let reached = watch.recorded(db, date(on), seconds);
+            reached.iter().map(|l| l.target).collect::<Vec<_>>()
+        };
+        // The editor's was reached before this run started.
+        assert!(record(&mut watch, &mut db, editor, TODAY, 5).is_empty());
+        assert!(record(&mut watch, &mut db, video, TODAY, 54).is_empty());
+        assert_eq!(watch.spare_seconds, 1);
+        assert_eq!(
+            record(&mut watch, &mut db, video, TODAY, 6),
+            [Target::Node(chrome)]
+        );
+        assert!(record(&mut watch, &mut db, video, TODAY, 600).is_empty());
+
+        // A higher limit is a new one.
+        set(&mut db, Target::Node(chrome), 32);
+        watch.changed();
+        assert!(record(&mut watch, &mut db, video, TODAY, 5).is_empty());
+        assert_eq!(
+            record(&mut watch, &mut db, video, TODAY, 60),
+            [Target::Node(chrome)]
+        );
+        // So is one set below what is already used.
+        set(&mut db, Target::Tag(3), 1);
+        watch.changed();
+        assert_eq!(
+            record(&mut watch, &mut db, editor, TODAY, 5),
+            [Target::Tag(3)]
+        );
+        // The next day starts over.
+        assert_eq!(
+            record(&mut watch, &mut db, editor, "2026-12-23", 600),
+            [Target::Node(editor)]
+        );
+        // Without limits there is nothing to look for.
+        for target in [Target::Node(chrome), Target::Node(editor), Target::Tag(3)] {
+            set(&mut db, target, 0);
+        }
+        watch.changed();
+        assert!(record(&mut watch, &mut db, editor, "2026-12-23", 600).is_empty());
+        assert_eq!(watch.spare_seconds, u64::MAX);
+        assert!(watch.reached.is_empty());
+    }
+
+    #[test]
+    fn limits_follow_their_nodes() {
+        let (mut db, [chrome, docs, video, editor]) = sample();
+        db.tree.set_daily_limit(docs, 5);
+        db.tree.set_daily_limit(video, 7);
+        db.tree.set_daily_limit(chrome, 9);
+        // Too short to keep, but for its limit.
+        assert_eq!(db.tree.cull(100_000).nodes_removed, 1);
+        assert_eq!(
+            db.tree.node(docs).day(date(TODAY)).unwrap().active_seconds,
+            600
+        );
+        assert!(db.tree.get(editor).is_none());
+        // The target of a merge keeps its own, or gets the other one's.
+        let old = db.tree.insert_path(&["old"]);
+        db.tree.clear_changes();
+        db.tree.merge_into(video, docs).unwrap();
+        assert_eq!(db.tree.node(docs).daily_limit(), 5);
+        db.tree.merge_into(docs, old).unwrap();
+        assert_eq!(db.tree.node(old).daily_limit(), 5);
+        assert!(db.tree.changes().nodes().any(|id| id == old));
+
+        // Another database's limits stay there.
+        let mut ours = Database::default();
+        db.settings.tags[2].name = "theirs".into();
+        db.settings.tags[2].daily_limit = 30;
+        ours.merge_in(&db);
+        assert!(limits(&ours, date(TODAY)).is_empty());
+        assert!(ours.settings.tags.iter().any(|tag| tag.name == "theirs"));
+    }
+
+    #[test]
+    fn minutes_and_announcements_read_naturally() {
+        assert_eq!(parse_minutes(" 90 "), Some(90));
+        assert_eq!(parse_minutes("1:05"), Some(65));
+        assert_eq!(parse_minutes("24:00"), Some(1440));
+        assert_eq!(parse_minutes("0"), Some(0));
+        for bad in [
+            "", "-5", "+5", "1441", "24:01", "1:60", "1:", "x", "99999", "2000:00",
+        ] {
+            assert_eq!(parse_minutes(bad), None, "{bad}");
+        }
+
+        let (mut db, [_, docs, ..]) = sample();
+        let long = db.tree.insert_path(&["é".repeat(100)]);
+        let reached = [Target::Node(docs), Target::Node(long)].map(|target| Limit {
+            target,
+            minutes: 5,
+            used_seconds: 303,
+        });
+        assert_eq!(
+            announcement(&db, &reached),
+            format!(
+                "chrome - docs: 0:05:03 today\n{}…: 0:05:03 today",
+                "é".repeat(MAX_NAME)
+            )
+        );
+    }
+}
