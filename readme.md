@@ -30,7 +30,8 @@ ProcrastiTracker
 > The [database guide](docs/database.md) explains SQLite, CSV, and JSON exports.
 >
 > [`docs/m1-parity.md`](docs/m1-parity.md) lists each C++ feature, where the Rust app
-> has it, and every deliberate difference. `installer\build-installer.ps1` builds the
+> has it, and every deliberate difference. [`docs/m2-features.md`](docs/m2-features.md)
+> lists what milestone 2 adds, by upstream issue. `installer\build-installer.ps1` builds the
 > Rust app's installer (it needs [NSIS](https://nsis.sourceforge.io) 3), which replaces
 > an installed C++ app in place; CI builds it too.
 
