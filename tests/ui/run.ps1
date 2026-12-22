@@ -408,7 +408,9 @@ try {
     $strip = Find-Control $stats 1086
     $summary = Find-Control $stats 1085
     $priorDay = '0:10:00 tracked, from 10:00:00 to 10:10:00'
-    [Ui]::Text((Find-Control $stats 1019), '')
+    # Soon after midnight the away time above began on the prior day, so leave it out there.
+    $text = Find-Control $stats 1019
+    [Ui]::Text($text, 'UI fixture')
     Select-Combo $stats 1039 1 # Yesterday
     [Ui]::ClickTab($tabs, 'Timeline')
     [void](Wait-For 'the timeline to show' { [Ui]::IsWindowVisible($rows) })
@@ -423,7 +425,8 @@ try {
     [void](Wait-For 'a click on the strip to select its row' {
         [Ui]::Send($rows, 0x100C, -1, [IntPtr]1).ToInt32() -eq 0 # LVM_GETNEXTITEM, LVNI_FOCUSED
     })
-    [Ui]::Post((Find-Control $stats 1083), [Ui]::Click, 0, [IntPtr]::Zero) # Next day
+    [Ui]::Text($text, '')
+    [void][Ui]::Send($stats, [Ui]::Command, 1083, [IntPtr]::Zero) # Next day
     [void](Wait-For 'the time tracked today' {
         [Ui]::ReadText($summary) -ne $priorDay -and
         [Ui]::Send($rows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -gt 1
@@ -435,7 +438,8 @@ try {
         [Ui]::Send($rows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -gt $programs
     })
     Save-Screenshot $stats 'timeline-windows'
-    [Ui]::Post((Find-Control $stats 1081), [Ui]::Click, 0, [IntPtr]::Zero) # Previous day
+    [Ui]::Text($text, 'UI fixture')
+    [void][Ui]::Send($stats, [Ui]::Command, 1081, [IntPtr]::Zero) # Previous day
     [void](Wait-For 'the prior day to return' { [Ui]::ReadText($summary) -eq $priorDay })
 
     Write-Host 'The timeline fits a small window'
@@ -443,7 +447,8 @@ try {
     $scale = [Ui]::GetDpiForWindow($stats) / 96
     $problems = @()
     [Ui]::Resize($stats, [int](900 * $scale), [int](300 * $scale))
-    [Ui]::Post((Find-Control $stats 1083), [Ui]::Click, 0, [IntPtr]::Zero) # Next day
+    [Ui]::Text($text, '')
+    [void][Ui]::Send($stats, [Ui]::Command, 1083, [IntPtr]::Zero) # Next day
     [void](Wait-For 'more rows than fit' { [Ui]::HasStyle($rows, 0x00200000) }) # WS_VSCROLL
     [void][Ui]::Send($stats, 0, 0, [IntPtr]::Zero) # Wait for the list to be laid out.
     Save-Screenshot $stats 'timeline-low'
@@ -457,7 +462,7 @@ try {
     if ($problems) { throw "In a small window, $($problems -join ' and ')" }
     [Ui]::Resize($stats, $size[0], $size[1])
     Select-Combo $stats 1039 10 # All Time
-    [Ui]::Text((Find-Control $stats 1019), $search)
+    [Ui]::Text($text, $search)
     [void](Wait-For 'the text filter to leave nothing of today' {
         [Ui]::Send($rows, 0x1004, 0, [IntPtr]::Zero).ToInt32() -eq 0
     })
