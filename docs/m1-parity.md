@@ -149,9 +149,9 @@ Statistics window:
     good once it has had a second child.
 16. **Bars show the tags the time came from.** The C++ app draws a node whose time all
     came from one other tag in the node's own colour.
-17. **The start of the date range is kept** between openings in one run. The C++ app
-    goes back to the oldest day. A range that ends before it starts shows nothing, as in
-    the C++ app.
+17. **The start of the date range is kept** between openings in one run, unless a click
+    on a bar of the graph set it. The C++ app goes back to the oldest day. A range that
+    ends before it starts shows nothing, as in the C++ app.
 18. **Totals are 64-bit,** so long ranges' percentages don't wrap around, and **a start
     time of exactly midnight is shown,** where the C++ app took minute 0 to mean none.
 19. **Manual Override ignores text that isn't a whole percentage** (0 to 10,000). The
@@ -199,5 +199,6 @@ The same formats are available from pt-db. See the [database guide](database.md)
 
 Time View can leave gaps on empty weekdays or all empty days. Hover shows tag times.
 A bar click changes the Statistics date range while keeping the overview, and
-double-click zooms to the first recorded day of the bar. Restore Range returns
+double-click zooms to the first recorded day of the bar. Changing the period after a
+click moves the range to the bar that then holds the selected day. Restore Range returns
 to the earlier dates and period.

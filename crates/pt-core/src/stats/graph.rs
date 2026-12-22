@@ -56,8 +56,9 @@ impl Period {
         start.unwrap_or(Date::MIN)
     }
 
-    /// The inclusive calendar range for the period containing this day.
-    pub fn bounds(self, date: Date) -> (Date, Date) {
+    /// The first and the last day of the period `date` is in, cut down to the range
+    /// `within`, which holds `date`.
+    pub fn bounds(self, date: Date, within: (Date, Date)) -> (Date, Date) {
         let first = self.start(date);
         let (year, month, _) = first.ymd();
         let next = match self {
@@ -66,10 +67,8 @@ impl Period {
             Self::Month => Date::from_ymd(year + i32::from(month == 12), month % 12 + 1, 1),
             Self::Year => Date::from_ymd(year + 1, 1, 1),
         };
-        (
-            first,
-            next.and_then(|day| day.add_days(-1)).unwrap_or(Date::MAX),
-        )
+        let last = next.and_then(|day| day.add_days(-1)).unwrap_or(Date::MAX);
+        (first.max(within.0), last.min(within.1))
     }
 
     /// How the period a bar stands for is named above the panel beside the graph.
@@ -249,6 +248,14 @@ pub fn hit(slots: &Slots, layout: &Layout, x: i32, scroll: i32) -> Option<usize>
     slots.0.binary_search(&slot).ok()
 }
 
+/// The scroll position closest to `scroll` that shows all of a bar in a graph `width`
+/// pixels wide, or the bar's left end if it doesn't fit.
+pub fn scroll_to_bar(slots: &Slots, layout: &Layout, bar: usize, scroll: i32, width: i32) -> i32 {
+    let left = slots.position(bar).saturating_mul(layout.bar_width);
+    let right = left.saturating_add(layout.bar_width);
+    scroll.clamp((right - width).min(left), left)
+}
+
 /// One coloured piece of a bar, in pixels from the top of the graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment {
@@ -370,11 +377,55 @@ mod tests {
             Slots::new(&weekly, Period::Week, Spacing::Calendar).0,
             [0, 1]
         );
-        let month = "2024-02-12".parse().unwrap();
-        let (first, last) = Period::Month.bounds(month);
-        assert_eq!(first.to_string(), "2024-02-01");
-        assert_eq!(last.to_string(), "2024-02-29");
-        assert_eq!(Period::Year.bounds(Date::MAX).1, Date::MAX);
+    }
+
+    #[test]
+    fn bounds_cover_the_period_inside_the_range() {
+        let all = (Date::MIN, Date::MAX);
+        let day = date("2024-02-12"); // Monday
+        let bounds = |period: Period| period.bounds(day, all);
+        assert_eq!(bounds(Period::Day), (day, day));
+        assert_eq!(bounds(Period::Week), (day, date("2024-02-18")));
+        assert_eq!(
+            bounds(Period::Month),
+            (date("2024-02-01"), date("2024-02-29"))
+        );
+        assert_eq!(
+            bounds(Period::Year),
+            (date("2024-01-01"), date("2024-12-31"))
+        );
+        assert_eq!(
+            Period::Month.bounds(date("2024-12-31"), all),
+            (date("2024-12-01"), date("2024-12-31"))
+        );
+        assert_eq!(
+            Period::Year.bounds(Date::MAX, all),
+            (date("9999-01-01"), Date::MAX)
+        );
+        assert_eq!(Period::Week.bounds(Date::MIN, all).0, Date::MIN);
+
+        let within = (date("2024-02-05"), date("2024-02-20"));
+        assert_eq!(Period::Month.bounds(day, within), within);
+        assert_eq!(
+            Period::Week.bounds(day, within),
+            (day, date("2024-02-18")),
+            "a range around the whole period changes nothing"
+        );
+        assert_eq!(Period::Year.bounds(day, (day, day)), (day, day));
+    }
+
+    #[test]
+    fn scrolling_to_a_bar_moves_no_further_than_needed() {
+        let days = days(&[("2026-12-01", 0, 60), ("2026-12-11", 0, 60)]);
+        let bars = bars(&days, Period::Day);
+        let slots = Slots::new(&bars, Period::Day, Spacing::Calendar);
+        let layout = layout(&bars, &slots, Period::Day, 100, MIN_BAR_WIDTH);
+        // The bars are at 0 to 20 and 200 to 220.
+        let to = |bar, scroll, width| scroll_to_bar(&slots, &layout, bar, scroll, width);
+        assert_eq!(to(0, 120, 100), 0);
+        assert_eq!(to(1, 0, 100), 120);
+        assert_eq!(to(1, 150, 100), 150, "it already shows");
+        assert_eq!(to(1, 0, 10), 200, "narrower than the bar");
     }
 
     #[test]

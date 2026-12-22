@@ -131,8 +131,9 @@ In order. Each line gives the issues it closes, then what it does.
     weekends too), clicking a bar sets the date range to it, double-clicking zooms to that
     day, and per-tag times on hover. Daily spacing can show weekday gaps or all
     empty days between recorded bars. Clicking filters Statistics while keeping
-    the graph overview. Double-clicking a grouped bar zooms to its first recorded day.
-    Restore Range brings back the previous dates and period.
+    the graph overview, and changing the period then keeps the range on the selected bar.
+    Double-clicking a grouped bar zooms to its first recorded day. Restore Range brings
+    back the previous dates and period, and closing the window forgets the click.
 13. **`m2/intervals`: record when time was spent.** #91 and the start and end times of #8.
     A new table of intervals (node, start, end), written by the tracker as it samples, with
     a run of samples on one node kept as one interval. Day totals stay as they are, so

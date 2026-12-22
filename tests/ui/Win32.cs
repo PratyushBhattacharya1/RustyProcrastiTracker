@@ -20,9 +20,23 @@ public static class Ui
     [StructLayout(LayoutKind.Sequential)]
     private struct Point { public int X, Y; }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GuiThreadInfo
+    {
+        public int Size, Flags;
+        public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public Rect CaretRect;
+    }
+
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr window);
@@ -111,6 +125,22 @@ public static class Ui
         if (foreground == 0 || foreground == current || !AttachThreadInput(current, foreground, true)) return;
         try { SetForegroundWindow(window); }
         finally { AttachThreadInput(current, foreground, false); }
+    }
+
+    // Whether a control that can use the keyboard has the focus of the window's thread.
+    public static bool HasKeyboardFocus(IntPtr window)
+    {
+        int owner;
+        var info = new GuiThreadInfo { Size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
+        return GetGUIThreadInfo(GetWindowThreadProcessId(window, out owner), ref info) &&
+            info.Focus != IntPtr.Zero && IsWindowVisible(info.Focus) && IsWindowEnabled(info.Focus);
+    }
+
+    public static int ClientWidth(IntPtr window)
+    {
+        Rect rect;
+        if (!GetClientRect(window, out rect)) throw new Win32Exception();
+        return rect.Right;
     }
 
     public static void Post(IntPtr window, uint msg, int w, IntPtr l)

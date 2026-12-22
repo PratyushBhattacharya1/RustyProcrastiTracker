@@ -100,6 +100,7 @@
 #define IDC_DISCARD_IDLE_TAIL            1076
 #define IDC_GRAPH_SPACING               1077
 #define IDC_RESTORE_RANGE               1078
+#define IDC_GRAPH                       1079
 #define IDC_STATIC                      -1
 
 // Next default values for new objects

@@ -13,8 +13,7 @@ use windows::Win32::UI::Controls::{
     CDRF_NOTIFYPOSTPAINT, HTREEITEM, NMTVCUSTOMDRAW, TVIS_EXPANDED, TVIS_SELECTED,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, SetFocus, VK_CONTROL, VK_DOWN, VK_END, VK_HOME, VK_NEXT, VK_PRIOR, VK_SHIFT,
-    VK_UP,
+    SetFocus, VK_CONTROL, VK_DOWN, VK_END, VK_HOME, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::Shell::DefSubclassProc;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -175,8 +174,6 @@ impl Stats {
         self.bars = bars;
         self.update_graph_slots();
         self.update_graph_controls();
-        // SAFETY: the button belongs to this dialog.
-        let _ = unsafe { EnableWindow(self.clear_graph_focus, graph_node.is_some()) };
         self.fill(MAIN, acc, &rows, scale);
         // The items are all new ones, so the selection has to be put back onto them.
         self.refresh_selection();

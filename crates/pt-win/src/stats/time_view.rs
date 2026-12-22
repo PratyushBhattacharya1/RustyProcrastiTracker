@@ -34,7 +34,7 @@ use crate::controls::{
 use crate::theme::{self, Theme};
 use crate::util::instance;
 
-use super::{MAIN, Stats, invalidate, retry_if_busy, with, with_ref};
+use super::{MAIN, START, Stats, invalidate, retry_if_busy, with, with_ref};
 
 /// The graph window's class.
 pub(super) const GRAPH_CLASS: PCWSTR = w!("PTTIMEGRAPH");
@@ -70,27 +70,34 @@ pub(super) fn register_class() -> bool {
     registered
 }
 
+/// What Restore Range goes back to, from the first click on a bar on.
 #[derive(Clone, Copy)]
 pub(super) struct Navigation {
     first: Date,
     last: Date,
     period: Period,
-    scroll: i32,
     quick: Option<usize>,
+    /// Whether the graph shows only the day zoomed in on rather than the whole range.
     zoomed: bool,
 }
 
 impl Stats {
+    /// The first and the last day the graph covers.
+    fn graph_range(&self) -> (Date, Date) {
+        match self.graph_navigation {
+            Some(overview) if !overview.zoomed => (overview.first, overview.last),
+            _ => (self.filter.first, self.filter.last),
+        }
+    }
+
     pub(super) fn graph_filter(&self, filter: &Filter, subtree: Option<NodeId>) -> Filter {
-        let mut filter = Filter {
+        let (first, last) = self.graph_range();
+        Filter {
+            first,
+            last,
             subtree,
             ..filter.clone()
-        };
-        if let Some(range) = self.graph_navigation.filter(|range| !range.zoomed) {
-            filter.first = range.first;
-            filter.last = range.last;
         }
-        filter
     }
 
     pub(super) fn update_graph_slots(&mut self) {
@@ -111,25 +118,24 @@ impl Stats {
     fn choose_bar(&mut self, index: usize, zoom: bool) {
         let day = self.bars[index].first;
         self.selected_day = Some(day);
+        let shown = self.graph_range();
         let original = self.graph_navigation.get_or_insert_with(|| Navigation {
             first: self.filter.first,
             last: self.filter.last,
             period: self.period,
-            scroll: self.scroll,
             quick: combo_selected(self.quick),
             zoomed: false,
         });
-        let range = if zoom {
+        let (first, last) = if zoom {
             original.zoomed = true;
             self.period = Period::Day;
             combo_select(self.period_combo, 0);
             (day, day)
         } else {
-            let (first, last) = self.period.bounds(day);
-            (first.max(original.first), last.min(original.last))
+            self.period.bounds(day, shown)
         };
         combo_select(self.quick, usize::MAX); // No quick range selected.
-        self.apply_date_range(range.0, range.1);
+        self.apply_date_range(first, last);
     }
 
     pub(super) fn restore_graph_range(&mut self) {
@@ -137,9 +143,21 @@ impl Stats {
             self.period = original.period;
             combo_select(self.period_combo, self.period as usize);
             combo_select(self.quick, original.quick.unwrap_or(usize::MAX));
+            START.set(Some(original.first));
             self.apply_date_range(original.first, original.last);
-            self.scroll_to(original.scroll);
+            self.scroll_to_selected_bar();
         }
+    }
+
+    /// Brings the selected bar into view, or the most recent days without one.
+    fn scroll_to_selected_bar(&mut self) {
+        let area = self.graph_area();
+        let width = area.right - area.left;
+        let pos = self.selected_bar.map_or(i32::MAX, |bar| {
+            let layout = self.graph_layout(width);
+            graph::scroll_to_bar(&self.slots, &layout, bar, self.scroll, width)
+        });
+        self.scroll_to(pos);
     }
 
     pub(super) fn hide_graph_tip(&mut self) {
@@ -246,7 +264,8 @@ impl Stats {
     }
 
     /// Regrouping the same days into longer or shorter bars keeps whichever period the
-    /// selected day ended up in.
+    /// selected day ended up in. If a click on a bar set the date range, the range moves
+    /// to that period too, so the Statistics tab goes on showing the selected bar.
     pub(super) fn set_period(&mut self, period: Period) {
         if period == self.period {
             return;
@@ -269,9 +288,15 @@ impl Stats {
         self.update_graph_slots();
         self.update_graph_controls();
         self.find_selected_bar();
-        self.show_selected_period();
-        self.render_period_tree();
-        self.update_scroll();
+        let overview = self.graph_navigation.is_some_and(|range| !range.zoomed);
+        if let Some(day) = self.selected_day.filter(|_| overview) {
+            let (first, last) = period.bounds(day, self.graph_range());
+            self.apply_date_range(first, last);
+        } else {
+            self.show_selected_period();
+            self.render_period_tree();
+            self.update_scroll();
+        }
         // Bars of a different width put the interesting end of the range elsewhere.
         self.scroll_to(i32::MAX);
         invalidate(self.graph);

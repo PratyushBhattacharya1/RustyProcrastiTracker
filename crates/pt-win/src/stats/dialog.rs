@@ -16,7 +16,7 @@ use windows::Win32::UI::Controls::{
     WC_LISTVIEWW, WC_TREEVIEWW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::Shell::SetWindowSubclass;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DWLP_MSGRESULT, EndDialog, GW_CHILD, GW_HWNDNEXT, GetDlgItem, GetDlgItemTextW,
@@ -796,21 +796,33 @@ impl Stats {
             return;
         };
         self.graph_navigation = None;
+        START.set(Some(first));
         self.apply_date_range(first, last);
     }
 
     pub(super) fn update_graph_controls(&self) {
-        // SAFETY: both controls belong to our dialog.
+        self.enable(self.clear_graph_focus, self.graph_node.is_some());
+        self.enable(self.restore_range, self.graph_navigation.is_some());
+        self.enable(self.spacing_combo, self.period == Period::Day);
+    }
+
+    /// Turns a control on or off. One that is turned off passes the focus on first: it
+    /// would take the keyboard with it otherwise.
+    fn enable(&self, control: HWND, enabled: bool) {
+        // SAFETY: both controls belong to this dialog.
         unsafe {
-            let _ = EnableWindow(self.restore_range, self.graph_navigation.is_some());
-            let _ = EnableWindow(self.spacing_combo, self.period == Period::Day);
+            if !enabled && GetFocus() == control {
+                let _ = SetFocus(Some(self.tab));
+            }
+            let _ = EnableWindow(control, enabled);
         }
     }
 
+    /// Shows a range of dates. A click on a bar only does so for as long as the window is
+    /// open, so storing the start for the next opening is up to the caller.
     pub(super) fn apply_date_range(&mut self, first: Date, last: Date) {
         self.filter.first = first;
         self.filter.last = last;
-        START.set(Some(first));
         date_set(self.start_picker, first);
         date_set(self.end_picker, last);
         self.render();
