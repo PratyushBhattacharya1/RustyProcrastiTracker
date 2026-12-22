@@ -296,16 +296,17 @@ impl App {
 
     fn record_sample(&mut self, sample: PendingSample) {
         if let Some(rules) = &self.tracking_rules {
+            let day = tracking_day(sample.at, &self.db.settings);
+            self.limits.start_day(&self.db, day);
             track::record_tagged(&mut self.db, rules, &sample.text, sample.at, sample.hit);
-            self.check_limits(sample.at, sample.hit);
+            self.check_limits(sample.hit);
         }
     }
 
     /// Tells the user about the daily limits that the time just recorded reached.
-    fn check_limits(&mut self, at: LocalTime, hit: Hit) {
+    fn check_limits(&mut self, hit: Hit) {
         let (Hit::Sample { seconds, .. } | Hit::Away { seconds, .. }) = hit;
-        let day = at.in_day_starting_at(self.db.settings.day_start_hour).date;
-        let reached = self.limits.recorded(&self.db, day, seconds);
+        let reached = self.limits.recorded(&self.db, seconds);
         if !reached.is_empty() {
             let text = limits::announcement(&self.db, &reached);
             window::notify(self.window, "Daily limit reached", &text);
@@ -326,12 +327,14 @@ impl App {
     pub fn record_away(&mut self, text: &str, seconds: u32, ended_ago: u32) {
         let at = local_now();
         let hit = Hit::Away { seconds, ended_ago };
+        let day = tracking_day(at, &self.db.settings);
+        self.limits.start_day(&self.db, day);
         if let Some(rules) = &self.tracking_rules {
             track::record_tagged(&mut self.db, rules, text, at, hit);
         } else {
             track::record(&mut self.db, text, at, hit);
         }
-        self.check_limits(at, hit);
+        self.check_limits(hit);
     }
 
     /// Installs the rules validated by the editor, and saves so exclusions survive a restart.
@@ -360,8 +363,7 @@ impl App {
             return false;
         }
         self.tracking_rules = Rules::compile(&self.db.settings.rules).ok().map(Arc::new);
-        // The slots after it moved, and what the watch remembers goes by slot.
-        self.limits = Watch::new(&self.db, today(&self.db.settings));
+        self.limits.tag_removed(index);
         true
     }
 
@@ -625,9 +627,14 @@ pub fn run() -> ExitCode {
     }
 }
 
+/// The day that time recorded at `at` counts for.
+fn tracking_day(at: LocalTime, settings: &Settings) -> Date {
+    at.in_day_starting_at(settings.day_start_hour).date
+}
+
 /// The tracking day it is now.
 pub fn today(settings: &Settings) -> Date {
-    local_now().in_day_starting_at(settings.day_start_hour).date
+    tracking_day(local_now(), settings)
 }
 
 fn fail(text: &str) -> ExitCode {

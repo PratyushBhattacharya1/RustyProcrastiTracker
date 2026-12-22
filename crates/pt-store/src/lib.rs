@@ -1092,6 +1092,9 @@ mod tests {
                 let day = Day::new(Date::from_yyyymmdd(20_261_200 + day).unwrap());
                 tree.add_day(id, day);
             }
+            if name == "nine" {
+                tree.add_day(id, Day::new(Date::from_yyyymmdd(20_270_101).unwrap()));
+            }
             if count > 0 {
                 expected.push((tree.node(id).key(), tree.node(id).days().to_vec()));
             }
@@ -1100,9 +1103,27 @@ mod tests {
         schema::init(&conn).unwrap();
         let tx = conn.transaction().unwrap();
         write_everything(&tx, &tree, &mut SaveStats::default()).unwrap();
+        // Rows whose date isn't one, as a node's first, last or only row, or in between.
+        let bad = [
+            ("one", 0),
+            ("one", 20_261_301),
+            ("five", 20_261_200),
+            ("none", 20_269_999),
+            ("nine", 20_261_232),
+            ("nine", -1),
+        ];
+        for (name, day) in bad {
+            let key = tree.node(tree.find_path(&[name]).unwrap()).key();
+            tx.execute(
+                "INSERT INTO days VALUES (?1, ?2, 0, 60, 0, 0, 0, 0, 0)",
+                [i64::from(key), day],
+            )
+            .unwrap();
+        }
         tx.commit().unwrap();
         let read = read_days(&conn, (0, i64::from(u32::MAX))).unwrap();
         assert_eq!(read.nodes, expected);
+        assert_eq!(read.bad_dates, bad.len());
         for (_, days) in &read.nodes {
             assert_eq!(days.capacity(), days.len());
         }

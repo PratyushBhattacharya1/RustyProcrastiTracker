@@ -213,8 +213,13 @@ impl Stats {
         SETTING_SELECTION.set(false);
     }
 
-    /// Adds rows to one of the trees, under an item or at the top.
-    fn insert(&mut self, which: usize, under: Option<HTREEITEM>, rows: Vec<OpenRow>) {
+    /// Adds rows to one of the trees, under an item or at the top. Returns their items.
+    fn insert(
+        &mut self,
+        which: usize,
+        under: Option<HTREEITEM>,
+        rows: Vec<OpenRow>,
+    ) -> Vec<HTREEITEM> {
         let tree = self.tree_window(which);
         let mut items: Vec<HTREEITEM> = Vec::with_capacity(rows.len());
         for OpenRow { parent, mut row } in rows {
@@ -230,6 +235,7 @@ impl Stats {
             let filled = row.expanded;
             known.push(ItemRow { row, filled });
         }
+        items
     }
 
     /// Adds the rows under an item that is about to open, if they aren't there yet.
@@ -253,9 +259,16 @@ impl Stats {
             })
         })?;
         self.trees[which].rows[index].filled = true;
-        self.insert(which, Some(item), rows);
-        if which == MAIN && !self.selected.is_empty() {
-            self.refresh_selection();
+        let first = self.trees[which].rows.len();
+        let items = self.insert(which, Some(item), rows);
+        if which == MAIN {
+            // Only the new items: the number pad's * opens every row there is, and going
+            // through the whole tree for each is far too much work in a big one.
+            for (&item, known) in items.iter().zip(&self.trees[MAIN].rows[first..]) {
+                if self.selected.contains(&known.row.node) {
+                    tree_set_selected(self.tree, item, true);
+                }
+            }
         }
         Some(())
     }

@@ -81,8 +81,8 @@ pub fn copy_font(from: HWND, window: HWND) {
 
 // Tree views.
 
-/// Adds an item as the last child of `parent` (the top level for `None`).
-/// Adds an item. With `children`, it has a button to open it even before it has any.
+/// Adds an item as the last child of `parent` (the top level for `None`). With
+/// `children`, it has a button to open it even before it has any.
 pub fn tree_insert(
     tree: HWND,
     parent: Option<HTREEITEM>,

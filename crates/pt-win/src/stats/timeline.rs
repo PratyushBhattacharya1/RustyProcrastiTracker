@@ -44,6 +44,8 @@ pub(super) const COLUMNS: [(&str, i32); 5] = [
 ];
 /// Pixels at 96 dots per inch.
 const STRIP_HEIGHT: i32 = 60;
+/// Room for a whole summary. With less than this beside the controls it goes below them.
+const SUMMARY_WIDTH: i32 = 230;
 const HOUR_LABEL_WIDTH: i32 = 44;
 const HOUR_LABEL_HEIGHT: i32 = 18;
 
@@ -136,9 +138,12 @@ fn summary(blocks: &[Block], tracked: u64) -> String {
 }
 
 impl Stats {
-    /// Moves the timeline to the last day of the date range, but not past today.
+    /// Moves the timeline to the last day of the date range, but not past the one that
+    /// is being tracked.
     pub(super) fn timeline_follows_range(&mut self) {
-        self.timeline.day = self.filter.last.min(local_now().date);
+        let day_start_hour = app::with(|app| app.settings().day_start_hour).unwrap_or(0);
+        self.timeline.day =
+            core_timeline::opening_day(self.filter.last, local_now(), day_start_hour);
         date_set(self.timeline.picker, self.timeline.day);
     }
 
@@ -176,9 +181,8 @@ impl Stats {
         };
         let read = app::with(|app| {
             let tree = &app.db().tree;
-            // Away time can start on the day before the one it counts for.
-            let around = day.add_days(-1).unwrap_or(day)..=day.add_days(1).unwrap_or(day);
-            let intervals = app.store().intervals(tree, &around)?;
+            let days = core_timeline::days_to_read(day);
+            let intervals = app.store().intervals(tree, &days)?;
             if let Some(time) = &filter.hours {
                 filter.hours = Some(TimeInHours::new(time.hours(), tree, &intervals).into());
             }
@@ -250,8 +254,8 @@ impl Stats {
     pub(super) fn layout_timeline(&self, page: RECT) {
         let t = &self.timeline;
         let margin = self.px(super::dialog::MARGIN);
-        let mut x = margin;
-        let mut row_height = 0;
+        let right = page.right - margin;
+        let (mut x, mut top, mut row_height) = (margin, page.top, 0);
         for control in [t.previous, t.picker, t.next, t.detail_combo] {
             let r = window_rect(control);
             let (width, height) = (r.right - r.left, r.bottom - r.top);
@@ -261,24 +265,34 @@ impl Stats {
             } else {
                 0
             };
-            move_window(control, x, page.top, width, height + list);
+            // What doesn't fit in a narrow window goes on another row.
+            if x > margin && x + width > right {
+                (x, top, row_height) = (margin, top + row_height + margin, 0);
+            }
+            move_window(control, x, top, width, height + list);
             x += width + margin;
             row_height = row_height.max(height);
         }
         let r = window_rect(t.summary);
         let height = r.bottom - r.top;
-        let top = page.top + (row_height - height) / 2;
-        move_window(t.summary, x, top, page.right - margin - x, height);
+        if right - x < self.px(SUMMARY_WIDTH) {
+            (x, top, row_height) = (margin, top + row_height + margin, height);
+        }
+        let middle = top + (row_height - height) / 2;
+        move_window(t.summary, x, middle, right - x, height);
 
-        let strip_top = page.top + row_height + margin;
-        let width = page.right - 2 * margin;
+        let strip_top = top + row_height + margin;
+        let width = right - margin;
         let strip_height = self.px(STRIP_HEIGHT);
         move_window(t.strip, margin, strip_top, width, strip_height);
         let list_top = strip_top + strip_height + margin;
         move_window(t.list, margin, list_top, width, page.bottom - list_top);
         let (&(_, last), rest) = COLUMNS.split_last().expect("there are columns");
         let others: i32 = rest.iter().map(|&(_, width)| self.px(width)).sum();
-        let remaining = client_rect(t.list).right - others;
+        // A day with more rows than fit brings the vertical scroll bar, so its room is
+        // left free: without it there would be a horizontal one too.
+        let borders = self.px(4);
+        let remaining = width - borders - self.scroll_bar_width() - others;
         list_set_column_width(t.list, rest.len(), remaining.max(self.px(last)));
     }
 
@@ -367,7 +381,7 @@ impl Stats {
                     right: area.left + x + 1,
                     ..inside
                 };
-                FillRect(hdc, &line, brushes.frame);
+                FillRect(hdc, &line, brushes.line);
                 let mut label = RECT {
                     left: line.right + self.px(2),
                     top: inside.top,

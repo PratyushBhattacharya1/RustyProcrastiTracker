@@ -55,7 +55,7 @@ pub struct DarkBrushes {
     pub background: Brush,
     pub surface: Brush,
     raised: Brush,
-    border: Brush,
+    pub border: Brush,
     pub selected: Brush,
     pub accent: Brush,
 }
