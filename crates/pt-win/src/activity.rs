@@ -126,13 +126,29 @@ impl Activity {
         f(clock.get_or_insert_with(IdleClock::default))
     }
 
-    pub fn continuous(&self, now_ms: u64, sample_seconds: u32, active: bool) {
+    pub fn tracking_generation(&self) -> usize {
+        self.tracking_generation.load(Relaxed)
+    }
+
+    pub fn continuous(&self, generation: usize, now_ms: u64, sample_seconds: u32, active: bool) {
         let limit = self.idle_seconds.load(Relaxed);
         self.with_clock(|clock| {
-            if !self.tracking_paused.load(Relaxed) && now_ms >= clock.last_input_ms() {
+            if self.is_current_sample(generation) {
                 clock.continuous(now_ms, sample_seconds, limit, active);
             }
         });
+    }
+
+    /// A stale request must not drain input that arrived after tracking resumed.
+    pub fn take_sample_input(&self, generation: usize) -> Option<RawInput> {
+        self.with_clock(|_| {
+            self.is_current_sample(generation)
+                .then(|| self.take_input())
+        })
+    }
+
+    fn is_current_sample(&self, generation: usize) -> bool {
+        !self.tracking_paused.load(Relaxed) && self.tracking_generation() == generation
     }
 
     pub fn activity_snapshot(&self) -> (u64, u64, Vec<u64>) {
@@ -347,5 +363,33 @@ impl HookThread {
         if unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok() {
             let _ = self.done.recv_timeout(Duration::from_secs(1));
         }
+    }
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::*;
+
+    #[test]
+    fn old_sampler_requests_do_not_consume_resumed_input() {
+        let activity = Activity::new();
+        let before = activity.tracking_generation();
+        activity.set_tracking_paused(true, false);
+        assert!(
+            activity
+                .take_sample_input(activity.tracking_generation())
+                .is_none()
+        );
+        activity.set_tracking_paused(false, false);
+        activity.key_events.store(14, Relaxed);
+        assert!(!activity.current_away(before));
+        assert!(activity.take_sample_input(before).is_none());
+        assert_eq!(
+            activity
+                .take_sample_input(activity.tracking_generation())
+                .unwrap()
+                .keys(),
+            7
+        );
     }
 }

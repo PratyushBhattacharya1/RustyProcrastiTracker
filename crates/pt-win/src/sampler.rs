@@ -53,9 +53,15 @@ pub enum Observation {
     },
 }
 
+struct Request {
+    settings: Settings,
+    rules: Option<Arc<Rules>>,
+    generation: usize,
+}
+
 /// The main thread's end of the sampler thread.
 pub struct Sampler {
-    requests: Sender<(Settings, Option<Arc<Rules>>)>,
+    requests: Sender<Request>,
     observations: Receiver<Observation>,
     waiting: bool,
     discard: bool,
@@ -65,7 +71,7 @@ impl Sampler {
     /// Starts the thread. It posts [`WM_SAMPLED`] to `notify` whenever an observation
     /// is ready.
     pub fn start(notify: HWND) -> Result<Sampler, String> {
-        let (requests, incoming) = mpsc::channel::<(Settings, Option<Arc<Rules>>)>();
+        let (requests, incoming) = mpsc::channel::<Request>();
         let (outgoing, observations) = mpsc::channel();
         let notify = notify.0 as usize;
         thread::Builder::new()
@@ -76,13 +82,8 @@ impl Sampler {
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
                 let mut address_bar = None;
                 let mut controllers = Controllers::default();
-                for (settings, rules) in incoming {
-                    let seen = observe(
-                        &settings,
-                        rules.as_deref(),
-                        &mut address_bar,
-                        &mut controllers,
-                    );
+                for request in incoming {
+                    let seen = observe(&request, &mut address_bar, &mut controllers);
                     if outgoing.send(seen).is_err() {
                         break;
                     }
@@ -109,13 +110,13 @@ impl Sampler {
 
     /// Asks for a look at the foreground window, unless the last one hasn't come back.
     pub fn request(&mut self, settings: &Settings, rules: Option<&Arc<Rules>>) {
-        if !self.waiting
-            && self
-                .requests
-                .send((settings.clone(), rules.cloned()))
-                .is_ok()
-        {
-            self.waiting = true;
+        if !self.waiting {
+            let request = Request {
+                settings: settings.clone(),
+                rules: rules.cloned(),
+                generation: ACTIVITY.tracking_generation(),
+            };
+            self.waiting = self.requests.send(request).is_ok();
         }
     }
 
@@ -141,15 +142,17 @@ impl Sampler {
 /// address bar is read comes to the front: loading UI Automation costs more CPU than the
 /// rest of startup, and many sessions never need it.
 fn observe(
-    settings: &Settings,
-    rules: Option<&Rules>,
+    request: &Request,
     address_bar: &mut Option<Option<AddressBar>>,
     controllers: &mut Controllers,
 ) -> Observation {
+    let settings = &request.settings;
+    let rules = request.rules.as_deref();
+    let generation = request.generation;
     // SAFETY: no preconditions.
     let window = unsafe { GetForegroundWindow() };
     if window.is_invalid() {
-        ACTIVITY.continuous(tick_ms(), settings.sample_seconds, false);
+        ACTIVITY.continuous(generation, tick_ms(), settings.sample_seconds, false);
         return Observation::Nothing;
     }
     let fullscreen = is_fullscreen(window);
@@ -159,7 +162,7 @@ fn observe(
         settings.capture_counts_as_input || rules.is_some_and(Rules::has_active_programs);
     let mut process = configured.then(|| process_name(window)).flatten();
     if configured && process.as_deref().is_none_or(track::is_ignored) {
-        ACTIVITY.continuous(now, settings.sample_seconds, false);
+        ACTIVITY.continuous(generation, now, settings.sample_seconds, false);
         return Observation::Nothing;
     }
     let program_active = process
@@ -167,6 +170,7 @@ fn observe(
         .is_some_and(|name| rules.is_some_and(|rules| rules.active_program(name)));
     let device_active = settings.capture_counts_as_input && crate::capture_activity::active();
     ACTIVITY.continuous(
+        generation,
         now,
         settings.sample_seconds,
         program_active || device_active,
@@ -191,7 +195,9 @@ fn observe(
         return Observation::Nothing;
     };
     // Take input before a slow browser request can span the next activity epoch.
-    let input = ACTIVITY.take_input();
+    let Some(input) = ACTIVITY.take_sample_input(generation) else {
+        return Observation::Nothing;
+    };
     let url = if track::reads_address_bar(&process) {
         address_bar
             .get_or_insert_with(|| AddressBar::new().ok())
