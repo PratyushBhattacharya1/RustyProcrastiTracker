@@ -157,7 +157,20 @@ impl Stats {
             START.set(Some(original.first));
             self.apply_date_range(original.first, original.last);
             self.scroll_to_selected_bar();
+            // The Statistics tab no longer shows that bar, so it doesn't stay selected.
+            self.forget_selected_bar();
+            self.find_selected_bar();
+            self.show_selected_period();
+            self.render_period_tree();
+            invalidate(self.graph);
         }
+    }
+
+    /// Ends what a click on a bar began: the dates it chose, and its highlight. The caller
+    /// shows the change.
+    pub(super) fn forget_selected_bar(&mut self) {
+        self.graph_navigation = None;
+        self.selected_day = None;
     }
 
     /// Brings the selected bar into view, or the most recent days without one.

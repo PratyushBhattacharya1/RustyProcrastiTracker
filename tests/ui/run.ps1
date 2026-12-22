@@ -228,6 +228,41 @@ function Test-GraphRange([string]$Expected, [int]$Monday, [int]$Friday) {
     [void](Wait-For 'the graph to show' { [Ui]::IsWindowVisible($graph) })
 }
 
+# The label beside the graph names the selected bar, or asks for a click without one.
+function Wait-NoSelectedBar([string]$After) {
+    $label = Find-Control $stats 1037
+    [void](Wait-For "no bar to stay selected after $After" {
+        [Ui]::ReadText($label) -eq 'Click a bar to set the range'
+    })
+}
+
+# These use the open Statistics window's $stats and its tag list $tags.
+function Get-TagCount {
+    [Ui]::Send($tags, 0x1004, 0, [IntPtr]::Zero).ToInt32() # LVM_GETITEMCOUNT
+}
+
+function Add-Tag([string]$Name) {
+    $count = Get-TagCount
+    [Ui]::Post($stats, [Ui]::Command, 1049, [IntPtr]::Zero)
+    $question = Find-Window '#32770' 'Add Tag'
+    [Ui]::Text((Find-Control $question 1048), $Name)
+    [Ui]::Post($question, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $question
+    [void](Wait-For 'the added tag' { (Get-TagCount) -eq $count + 1 })
+}
+
+# Chooses Remove in the menu of the focused tag, and returns the question.
+function Open-RemoveTag {
+    [void](Wait-For 'the Statistics window to get focus' {
+        [Ui]::Activate($stats)
+        [Ui]::GetForegroundWindow() -eq $stats
+    })
+    [Ui]::Post($stats, 0x007B, $tags.ToInt32(), [IntPtr](-1)) # WM_CONTEXTMENU, from the keyboard
+    $menu = Find-Window '#32768'
+    [Ui]::Post($menu, 0x0100, 0x4D, [IntPtr]::Zero) # WM_KEYDOWN, M
+    Find-Window '#32770' 'ProcrastiTracker'
+}
+
 # Presses the button itself, which takes the focus, and expects the given period back.
 function Restore-GraphRange([int]$Period) {
     [void](Wait-For 'the Statistics window to get focus' {
@@ -238,6 +273,7 @@ function Restore-GraphRange([int]$Period) {
     [void](Wait-For 'Restore Range to turn itself off' { -not [Ui]::IsWindowEnabled($restore) })
     [void](Wait-For 'the keyboard focus to stay in the window' { [Ui]::HasKeyboardFocus($stats) })
     if ((Get-GraphPeriod) -ne $Period) { throw 'Restore Range did not bring back the period' }
+    Wait-NoSelectedBar 'Restore Range'
 }
 
 $token = [guid]::NewGuid().ToString('N')
@@ -309,10 +345,18 @@ try {
     Select-Combo $rule 1066 4
     Select-Combo $rule 1073 1
     [Ui]::Text((Find-Control $rule 1067), '^PT UI (sample|grouped) ')
+    # A dialog closed under another one only hides, but its rule has to be in the list
+    # already, and the list has to work already.
+    [Ui]::Post($main, [Ui]::Command, 0x4142, [IntPtr]::Zero) # AB
+    $about = Find-Window '#32770' 'About'
     [Ui]::Post($rule, [Ui]::Command, 1, [IntPtr]::Zero)
-    Close-Wait $rule
+    $ruleList = Find-Control $editor 1060
+    [void](Wait-For 'the third rule to join the list' {
+        [Ui]::Send($ruleList, 0x018B, 0, [IntPtr]::Zero).ToInt32() -eq 3 # LB_GETCOUNT
+    })
+    [void](Wait-For 'Edit Tracking Rule to hide' { -not [Ui]::IsWindowVisible($rule) })
     [Ui]::Post($editor, [Ui]::Command, 1, [IntPtr]::Zero)
-    Close-Wait $editor
+    [void](Wait-For 'Tracking Rules to hide' { -not [Ui]::IsWindowVisible($editor) })
     $sample = [Windows.Forms.Form]::new()
     $sample.Text = "PT UI rewrite $token"
     $sample.Show()
@@ -330,6 +374,10 @@ try {
     }
     [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
     Run-Tool $python @($dbScript, 'rules', $db, $processName, $token)
+    [Ui]::Post($about, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $about
+    Close-Wait $rule
+    Close-Wait $editor
     $sample.Dispose()
     $sample = $null
 
@@ -433,6 +481,16 @@ try {
     Restore-GraphRange 1
     Test-GraphRange 'Restore Range to recover the week' 1 1
 
+    Select-Combo $stats 1044 0
+    [Ui]::Post($graph, 0x0201, 1, $lastBar)
+    Test-GraphRange 'a click on Friday before a quick range' 0 1
+    if ([Ui]::ReadText((Find-Control $stats 1037)) -eq 'Click a bar to set the range') {
+        throw 'A click on a bar did not select it'
+    }
+    Select-Combo $stats 1039 10 # All Time
+    Test-GraphRange 'All Time to show both days' 1 1
+    Wait-NoSelectedBar 'a quick range'
+
     Write-Host 'Statistics reopens with the start from before the click on a bar'
     Select-Combo $stats 1044 0
     [Ui]::Post($graph, 0x0201, 1, $lastBar)
@@ -459,6 +517,28 @@ try {
     })
     if (-not [Ui]::SelectTreeRow($tree, $visible)) { throw 'Tagging fixture row is missing' }
     [Ui]::Post($stats, [Ui]::Command, 1035, [IntPtr]::Zero)
+    Write-Host 'Removing a tag takes the one it asked about, also after another was removed'
+    $count = Get-TagCount
+    Add-Tag 'UI first spare tag'
+    Add-Tag 'UI second spare tag'
+    $question = Open-RemoveTag
+    [Ui]::Post($main, [Ui]::Command, 0x4142, [IntPtr]::Zero) # AB
+    $about = Find-Window '#32770' 'About'
+    [Ui]::Post($question, [Ui]::Command, 1, [IntPtr]::Zero)
+    [void](Wait-For 'the question to hide' { -not [Ui]::IsWindowVisible($question) })
+    if ((Get-TagCount) -ne $count + 2) { throw 'The answer did not wait for About' }
+    [Ui]::Post($tags, 0x0100, 0x26, [IntPtr]::Zero) # WM_KEYDOWN, VK_UP
+    [void](Wait-For 'the first spare tag to get focus' {
+        [Ui]::Send($tags, 0x100C, -1, [IntPtr]1).ToInt32() -eq $count # LVM_GETNEXTITEM, LVNI_FOCUSED
+    })
+    $second = Open-RemoveTag
+    [Ui]::Post($second, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $second
+    [void](Wait-For 'the first spare tag to go' { (Get-TagCount) -eq $count + 1 })
+    [Ui]::Post($about, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $question
+    [void](Wait-For 'the second spare tag to go' { (Get-TagCount) -eq $count })
+
     Write-Host 'Include and exclude a custom tag in Statistics'
     [Ui]::Post($stats, [Ui]::Command, 1050, [IntPtr]::Zero)
     $filters = Find-Window '#32770' 'Statistics Filters'
@@ -788,6 +868,69 @@ try {
     [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
     Close-Wait $stats
     Close-Wait $limits
+
+    Write-Host 'An answer held up by another dialog goes to the row it was asked about'
+    [Ui]::Post($main, [Ui]::Command, 0x5354, [IntPtr]::Zero) # ST
+    $stats = Find-Window '#32770' 'Statistics View'
+    $tree = Find-Control $stats 1000
+    [void](Wait-For 'a row to scale' { [Ui]::SelectTreeRow($tree, 'UI graph Monday') })
+    [Ui]::Post($stats, [Ui]::Command, 0x4D4F, [IntPtr]::Zero) # MO
+    $inputDialog = Find-Window '#32770' 'Manual Override'
+    [Ui]::Text((Find-Control $inputDialog 1048), '50')
+    [Ui]::Post($main, [Ui]::Command, 0x4142, [IntPtr]::Zero) # AB
+    $about = Find-Window '#32770' 'About'
+    [Ui]::Post($inputDialog, [Ui]::Command, 1, [IntPtr]::Zero)
+    [void](Wait-For 'the question to hide' { -not [Ui]::IsWindowVisible($inputDialog) })
+    if (-not [Ui]::SelectTreeRow($tree, 'UI graph Friday')) { throw 'The other row is missing' }
+    [Ui]::Post($about, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $inputDialog
+    [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
+    foreach ($row in @(@('UI graph Monday', 300), @('UI graph Friday', 600))) {
+        if ([int](Run-Tool $python @($dbScript, 'sample', $db, $row[0])) -ne $row[1]) {
+            throw 'Manual Override did not scale the row it asked about'
+        }
+    }
+    [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $stats
+
+    Write-Host 'Every dialog opens again after closing under another one'
+    foreach ($dialog in @(
+        @(0x5354, 'Statistics View'), @(0x5452, 'Tracking Rules'),
+        @(0x4153, 'Advanced Settings'), @(0x4142, 'About')
+    )) {
+        $command, $title = $dialog
+        [Ui]::Post($main, [Ui]::Command, $command, [IntPtr]::Zero)
+        $under = Find-Window '#32770' $title
+        [Ui]::Post($main, [Ui]::Command, 0x444C, [IntPtr]::Zero) # DL
+        $limits = Find-Window '#32770' 'Daily Limits'
+        [Ui]::Post($under, [Ui]::Command, 2, [IntPtr]::Zero)
+        [void](Wait-For "$title to hide" { -not [Ui]::IsWindowVisible($under) })
+        # Twice, like a double click on the tray icon: that must not open two.
+        [Ui]::Post($main, [Ui]::Command, $command, [IntPtr]::Zero)
+        [Ui]::Post($main, [Ui]::Command, $command, [IntPtr]::Zero)
+        $again = Find-Window '#32770' $title
+        $problems = @()
+        # The second Statistics window frees the tag colors of the hidden one.
+        if ($title -eq 'Statistics View' -and
+            [Ui]::Send((Find-Control $under 1036), 0x1002, 1, [IntPtr]::Zero) -ne [IntPtr]::Zero) { # LVM_GETIMAGELIST
+            $problems += 'its tag list kept an image list that is gone'
+        }
+        [Ui]::Post($again, [Ui]::Command, 2, [IntPtr]::Zero)
+        Close-Wait $again
+        if ([Ui]::Find($app.Id, '#32770', $title) -ne [IntPtr]::Zero) { throw "$title opened twice" }
+        if ($title -eq 'Statistics View') {
+            # Windows can still resize it, for example when the display scale changes.
+            [void][Ui]::Send((Find-Control $under 1079), 5, 0, [IntPtr]::Zero) # WM_SIZE
+            $busy = $app.TotalProcessorTime
+            Start-Sleep -Seconds 2
+            $busy = ($app.TotalProcessorTime - $busy).TotalSeconds
+            if ($busy -gt 1) { $problems += "it kept the app busy for $busy of 2 seconds" }
+        }
+        if ($problems) { throw "With $title closed but still there, $($problems -join ' and ')" }
+        [Ui]::Post($limits, [Ui]::Command, 2, [IntPtr]::Zero)
+        Close-Wait $limits
+        Close-Wait $under
+    }
 
     Write-Host 'Pause stops new samples'
     [void][Ui]::Send($main, [Ui]::Command, 0x504D, [IntPtr]::Zero) # PM

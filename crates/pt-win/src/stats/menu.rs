@@ -163,7 +163,11 @@ pub(super) fn command(dialog: HWND, id: u16) -> bool {
 
 /// The selected nodes that are still in the tree, as the tree lists them.
 fn live_selection() -> Option<Vec<NodeId>> {
-    let nodes = with(|s| s.selected_nodes()).flatten()?;
+    still_there(with(|s| s.selected_nodes()).flatten()?)
+}
+
+/// The nodes that are still in the tree.
+fn still_there(nodes: Vec<NodeId>) -> Option<Vec<NodeId>> {
     app::with(|app| {
         let tree = &app.db().tree;
         nodes
@@ -175,10 +179,14 @@ fn live_selection() -> Option<Vec<NodeId>> {
 
 /// Runs an edit on the selected nodes, and shows the result if it changed anything.
 fn edit_selection(f: impl FnOnce(&mut Tree, &[NodeId]) -> bool) {
-    let Some(nodes) = live_selection() else {
-        return;
-    };
-    if app::with(|app| f(&mut app.db_mut().tree, &nodes)) == Some(true) {
+    if let Some(nodes) = live_selection() {
+        edit_nodes(&nodes, f);
+    }
+}
+
+/// Runs an edit on nodes, and shows the result if it changed anything.
+fn edit_nodes(nodes: &[NodeId], f: impl FnOnce(&mut Tree, &[NodeId]) -> bool) {
+    if app::with(|app| f(&mut app.db_mut().tree, nodes)) == Some(true) {
         with(Stats::render);
     }
 }
@@ -232,14 +240,33 @@ fn scale_selection(dialog: HWND) {
     let Some(percent) = edit::parse_scale_percent(&text) else {
         return;
     };
-    edit_selection(|tree, nodes| edit::scale_time(tree, nodes, percent));
+    // A dialog opened over the question holds up the answer until it closes too. The
+    // answer is for what was selected when this asked, not for what is by then.
+    if let Some(nodes) = still_there(nodes) {
+        edit_nodes(&nodes, |tree, nodes| edit::scale_time(tree, nodes, percent));
+    }
 }
 
 /// Capture the dates and selection before opening the modal dialog.
 fn edit_in_range(dialog: HWND, delete: bool) {
-    let Some(nodes) = live_selection().filter(|nodes| !nodes.is_empty()) else {
+    let Some(nodes) = live_selection() else {
         return;
     };
+    if nodes.is_empty() {
+        let (text, title) = if delete {
+            (
+                "This deletes time from the selected nodes, so it needs a selection to work on.",
+                "Delete Time in Date Range",
+            )
+        } else {
+            (
+                "This scales the time of the selected nodes, so it needs a selection to work on.",
+                "Manual Override in Date Range",
+            )
+        };
+        message_box(dialog, text, title, MB_OK | MB_ICONEXCLAMATION);
+        return;
+    }
     let Some(filter) = with(|s| s.filter.clone()) else {
         return;
     };

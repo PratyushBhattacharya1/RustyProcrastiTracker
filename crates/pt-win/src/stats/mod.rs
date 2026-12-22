@@ -35,12 +35,11 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY};
-use windows::Win32::UI::WindowsAndMessaging::{
-    DialogBoxParamW, PostMessageW, SetForegroundWindow, WM_APP,
-};
+use windows::Win32::UI::WindowsAndMessaging::{DialogBoxParamW, PostMessageW, WM_APP};
 
 use crate::app::App;
 use crate::controls::{Brush, TrackingTip};
+use crate::dialogs;
 use crate::util::{instance, local_now, resource};
 
 /// Posted to the dialog when a tree painted while the state was busy, so its bars got
@@ -118,10 +117,7 @@ pub fn data_changed() {
 
 /// Opens the statistics window, or brings it to the front if it is open already.
 pub fn show(owner: HWND) {
-    let open = OPEN.get();
-    if !open.is_invalid() {
-        // SAFETY: the window is still open, or this fails harmlessly.
-        let _ = unsafe { SetForegroundWindow(open) };
+    if dialogs::bring_to_front(&OPEN) {
         return;
     }
     if !register_classes() {
@@ -173,10 +169,15 @@ fn with_ref<R>(f: impl FnOnce(&Stats) -> R) -> Option<R> {
     })
 }
 
-/// Posts a retry for handlers that need to run even if the state was unavailable.
-/// The caller's borrow has ended by the time this receives its result.
+/// Posts a retry for handlers that need to run even if the state was busy. The caller's
+/// borrow has ended by the time this receives its result.
+///
+/// Without any state there is nothing to retry. A closed window can still be there, hidden
+/// (see [`dialogs::close`]), after a later one took the state with it, and its retries
+/// would go on until it is gone.
 fn retry_if_busy(window: HWND, message: u32, wparam: WPARAM, result: Option<()>) {
-    if result.is_none() {
+    let busy = STATS.with(|stats| stats.try_borrow_mut().is_err());
+    if result.is_none() && busy {
         // SAFETY: queues a message with no pointers to a statistics window or its graph.
         let _ = unsafe { PostMessageW(Some(window), message, wparam, LPARAM(0)) };
     }

@@ -152,6 +152,9 @@ In order. Each line gives the issues it closes, then what it does.
     open and close at 10x. Also whatever PRs 4, 13 and 14 cost. Done without a benchmark:
     exact day lists, tree rows added when their parent opens, and no reading of unchanged
     intervals for the time-of-day filter. What it gains is measured in item 18.
+    Then **`m2/followups`**, what the reviews of these PRs left open: dialogs that are closed
+    under another one can open again, and what was entered in them counts at once or goes to
+    what it was asked about.
 18. **`m2/report`: benchmark and manual test.** The milestone 2 benchmark against
     milestone 1 and the C++ baseline, the manual test (including the settled issues'
     checks above), and [`m2-features.md`](m2-features.md) listing each issue's outcome.

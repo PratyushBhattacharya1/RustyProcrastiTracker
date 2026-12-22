@@ -76,9 +76,18 @@ fn rename(list: HWND, index: usize) {
     list_edit_label(list, index);
 }
 
+/// Where the tag `name`, which was in slot `index`, is now. A dialog opened over a question
+/// about it holds up the answer, and tags can be removed or renamed until that arrives.
+fn slot_now(tags: &[Tag], index: usize, name: &str) -> Option<usize> {
+    if tags.get(index).is_some_and(|tag| tag.name == name) {
+        return Some(index);
+    }
+    tags.iter().position(|tag| tag.name == name)
+}
+
 fn recolor(dialog: HWND, index: usize) {
-    let Some(color) =
-        app::with(|app| app.settings().tags.get(index).map(|tag| tag.color)).flatten()
+    let Some(Tag { name, color, .. }) =
+        app::with(|app| app.settings().tags.get(index).cloned()).flatten()
     else {
         return;
     };
@@ -96,8 +105,9 @@ fn recolor(dialog: HWND, index: usize) {
     CUSTOM_COLORS.set(custom);
     if picked {
         app::with(|app| {
-            if let Some(tag) = app.db_mut().settings.tags.get_mut(index) {
-                tag.color = Rgb::from_colorref(choice.rgbResult.0);
+            let tags = &mut app.db_mut().settings.tags;
+            if let Some(index) = slot_now(tags, index, &name) {
+                tags[index].color = Rgb::from_colorref(choice.rgbResult.0);
             }
         });
         refresh();
@@ -115,14 +125,26 @@ fn swap_colors(first: usize, second: usize) {
 }
 
 fn remove(dialog: HWND, index: usize) {
+    let Some(name) =
+        app::with(|app| app.settings().tags.get(index).map(|tag| tag.name.clone())).flatten()
+    else {
+        return;
+    };
     let answer = message(
         Some(dialog),
         "Remove this tag? Its nodes will inherit the tag of their parent.",
         MB_OKCANCEL | MB_ICONWARNING,
     );
-    if answer != IDOK || app::with(|app| app.remove_tag(index)) != Some(true) {
+    if answer != IDOK {
         return;
     }
+    let removed = app::with(|app| {
+        let index = slot_now(&app.settings().tags, index, &name)?;
+        app.remove_tag(index).then_some(index)
+    });
+    let Some(index) = removed.flatten() else {
+        return;
+    };
     with(|s| {
         s.filter.tags.remove_slot(index);
         s.sync_tags(Some(index.saturating_sub(1)));
@@ -385,5 +407,26 @@ fn tag_menu(dialog: HWND, list: HWND, point: POINT, catalog: &[Tag], index: Opti
         (LIMIT, Some(index)) => crate::limits::ask(dialog, &[Target::Tag(index)]),
         (command, Some(index)) if command >= FIRST_TAG => swap_colors(index, command - FIRST_TAG),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tag_is_found_after_others_were_removed() {
+        let tag = |name: &str| Tag {
+            name: name.into(),
+            color: Rgb::from_colorref(0),
+            daily_limit: 0,
+        };
+        let mut tags = vec![tag("UNTAGGED"), tag("work"), tag("games"), tag("news")];
+        assert_eq!(slot_now(&tags, 2, "games"), Some(2));
+        tags.remove(1);
+        assert_eq!(slot_now(&tags, 2, "games"), Some(1));
+        assert_eq!(slot_now(&tags, 2, "news"), Some(2));
+        tags.remove(1);
+        assert_eq!(slot_now(&tags, 2, "games"), None);
     }
 }

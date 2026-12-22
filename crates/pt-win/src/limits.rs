@@ -9,8 +9,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::{LVN_ITEMACTIVATE, LVS_EX_FULLROWSELECT, NMHDR};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EndDialog, GetDlgItem, IDCANCEL, IDOK, MB_ICONEXCLAMATION, MB_OK, PostMessageW, SendMessageW,
-    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_COMMAND, WM_INITDIALOG, WM_NEXTDLGCTL, WM_NOTIFY,
+    GetDlgItem, IDCANCEL, IDOK, MB_ICONEXCLAMATION, MB_OK, PostMessageW, SendMessageW, WA_INACTIVE,
+    WM_ACTIVATE, WM_APP, WM_COMMAND, WM_INITDIALOG, WM_NEXTDLGCTL, WM_NOTIFY,
 };
 
 use crate::app;
@@ -214,11 +214,7 @@ extern "system" fn limits_proc(
                 CHANGE => edit_selected(dialog, false),
                 REMOVE => edit_selected(dialog, true),
                 id if id == IDCANCEL.0 || id == IDOK.0 => {
-                    // If Statistics was opened after this, Windows only hides this dialog
-                    // until that closes. Daily Limits can open anew meanwhile.
-                    OPEN.set(HWND::default());
-                    // SAFETY: ends this dialog.
-                    let _ = unsafe { EndDialog(dialog, id as isize) };
+                    dialogs::close(dialog, id as isize, &OPEN);
                 }
                 _ => {}
             }

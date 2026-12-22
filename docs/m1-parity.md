@@ -211,7 +211,7 @@ Statistics. A notification tells the user once a day when tracked time reaches i
 click on it opens Statistics. A node's limit counts everything below it, and a tag's all
 nodes with that tag, inherited or not. Daily Limits in the tray menu lists them with
 today's time. Load-time culling keeps a node that has a limit. `.PT` files, view exports
-and merges leave limits out.
+and merges leave limits out, and an export to `.PT` says how many it left out.
 
 A database from an older version is upgraded when it is opened, and a copy of it as it
 was stays in the same folder.
@@ -227,4 +227,5 @@ Time View can leave gaps on empty weekdays or all empty days. Hover shows tag ti
 A bar click changes the Statistics date range while keeping the overview, and
 double-click zooms to the first recorded day of the bar. Changing the period after a
 click moves the range to the bar that then holds the selected day. Restore Range returns
-to the earlier dates and period.
+to the earlier dates and period. That, Quick Set or a new date also ends the selection of
+the bar.

@@ -14,8 +14,8 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-use pt_core::Database;
 use pt_core::stats::{self as core_stats, export, reports::Format};
+use pt_core::{Database, limits};
 use pt_store::{ExportReport, export_database, export_report, is_legacy_name, read_database};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Controls::Dialogs::{
@@ -175,7 +175,7 @@ pub fn export_view(owner: HWND) {
                 &format!("Couldn't export to {}: {e}", path.display()),
             )
         };
-        let mut view = match view {
+        let (mut view, skipped_limits) = match view {
             Ok(view) => view,
             Err(e) => {
                 couldnt_export(e);
@@ -188,6 +188,7 @@ pub fn export_view(owner: HWND) {
         match export_database(&path, &mut view) {
             Ok(Some(mut report)) => {
                 report.skipped_rules = skipped_rules;
+                report.skipped_limits = skipped_limits;
                 if let Some(text) = lost_in_export(&report) {
                     message(Some(owner), &text, MB_ICONWARNING | MB_OK);
                 }
@@ -198,11 +199,13 @@ pub fn export_view(owner: HWND) {
     });
 }
 
-/// The database cut down to the last view.
-fn view_database(app: &App, legacy: bool) -> Result<Database, pt_store::Error> {
+/// The database cut down to the last view, without daily limits, and how many of those
+/// it would have.
+fn view_database(app: &App, legacy: bool) -> Result<(Database, usize), pt_store::Error> {
     let tree = &app.db().tree;
     let filter = stats::view_filter(app)?;
     let acc = core_stats::accumulate(tree, &filter);
+    let limits = limits::count_in_view(app.db(), &acc);
     // No `.PT` file has intervals.
     let intervals = if legacy {
         Vec::new()
@@ -214,10 +217,11 @@ fn view_database(app: &App, legacy: bool) -> Result<Database, pt_store::Error> {
     for tag in &mut settings.tags {
         tag.daily_limit = 0;
     }
-    Ok(Database {
+    let view = Database {
         settings,
         tree: export::view_tree(tree, &filter, &acc, &intervals),
-    })
+    };
+    Ok((view, limits))
 }
 
 /// What the `.PT` format couldn't hold, if anything. That it has no intervals goes
@@ -246,6 +250,12 @@ fn lost_in_export(report: &ExportReport) -> Option<String> {
         lost.push(format!(
             "Tracking rules were left out ({}).",
             report.skipped_rules
+        ));
+    }
+    if report.skipped_limits > 0 {
+        lost.push(format!(
+            "Daily limits were left out ({}).",
+            report.skipped_limits
         ));
     }
     (!lost.is_empty()).then(|| {
@@ -471,10 +481,12 @@ mod tests {
         assert_eq!(lost_in_export(&ExportReport::default()), None);
         let report = ExportReport {
             skipped_days: 3,
+            skipped_limits: 2,
             ..ExportReport::default()
         };
         let text = lost_in_export(&report).unwrap();
         assert!(text.contains("3 days"));
+        assert!(text.contains("limits were left out (2)"));
         assert!(!text.contains("tags"));
     }
 }
