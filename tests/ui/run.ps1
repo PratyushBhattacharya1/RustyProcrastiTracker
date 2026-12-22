@@ -299,6 +299,18 @@ try {
     })
     Select-Combo $stats 1039 10 # All Time
     [void](Wait-For 'All Time to restore historical rows' { [Ui]::VisibleTreeRows($tree, $visible) -eq 1 })
+    Write-Host 'Rows under a closed row join the tree when it is opened'
+    $grouped = "PT UI grouped $token"
+    $items = [Ui]::Send($tree, 0x1105, 0, [IntPtr]::Zero).ToInt32() # TVM_GETCOUNT
+    if (-not [Ui]::SelectTreeRow($tree, $processName)) { throw 'The sampled program has no row' }
+    if ([Ui]::VisibleTreeRows($tree, $grouped) -ne 0) { throw 'The sampled program started out open' }
+    [Ui]::Post($tree, 0x0100, 0x27, [IntPtr]::Zero) # WM_KEYDOWN, VK_RIGHT
+    [void](Wait-For 'the row to open' { [Ui]::VisibleTreeRows($tree, $grouped) -eq 1 })
+    if ([Ui]::Send($tree, 0x1105, 0, [IntPtr]::Zero).ToInt32() -le $items) {
+        throw 'The tree held the rows under a closed row from the start'
+    }
+    [Ui]::Post($tree, 0x0100, 0x25, [IntPtr]::Zero) # VK_LEFT
+    [void](Wait-For 'the row to close' { [Ui]::VisibleTreeRows($tree, $grouped) -eq 0 })
     Write-Host 'Time View sets the date range, zooms to a day, and restores the overview'
     [Ui]::Text((Find-Control $stats 1019), 'UI graph')
     [void](Wait-For 'both graph fixture rows' {
