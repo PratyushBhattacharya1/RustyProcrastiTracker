@@ -169,10 +169,15 @@ fn with_ref<R>(f: impl FnOnce(&Stats) -> R) -> Option<R> {
     })
 }
 
-/// Posts a retry for handlers that need to run even if the state was unavailable.
-/// The caller's borrow has ended by the time this receives its result.
+/// Posts a retry for handlers that need to run even if the state was busy. The caller's
+/// borrow has ended by the time this receives its result.
+///
+/// Without any state there is nothing to retry. A closed window can still be there, hidden
+/// (see [`dialogs::close`]), after a later one took the state with it, and its retries
+/// would go on until it is gone.
 fn retry_if_busy(window: HWND, message: u32, wparam: WPARAM, result: Option<()>) {
-    if result.is_none() {
+    let busy = STATS.with(|stats| stats.try_borrow_mut().is_err());
+    if result.is_none() && busy {
         // SAFETY: queues a message with no pointers to a statistics window or its graph.
         let _ = unsafe { PostMessageW(Some(window), message, wparam, LPARAM(0)) };
     }

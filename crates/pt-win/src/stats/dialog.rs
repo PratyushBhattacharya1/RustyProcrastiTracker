@@ -8,7 +8,7 @@ use pt_core::stats::{self, Filter};
 use pt_core::{Date, Settings};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Controls::{
-    BST_CHECKED, BST_UNCHECKED, CheckDlgButton, DTN_DATETIMECHANGE, ImageList_Destroy,
+    BST_CHECKED, BST_UNCHECKED, CheckDlgButton, DTN_DATETIMECHANGE, HIMAGELIST, ImageList_Destroy,
     IsDlgButtonChecked, LVIS_FOCUSED, LVN_ENDLABELEDITW, LVN_ITEMCHANGED, LVS_NOSORTHEADER,
     LVS_REPORT, LVS_SHAREIMAGELISTS, LVS_SINGLESEL, NM_CUSTOMDRAW, NMHDR, NMLISTVIEW,
     NMLVDISPINFOW, NMTREEVIEWW, NMTVCUSTOMDRAW, NMTVGETINFOTIPW, NMTVKEYDOWN, TCN_SELCHANGE,
@@ -177,13 +177,17 @@ pub(super) extern "system" fn dialog_proc(
     }
 }
 
-/// Frees what a closed window leaves behind.
+/// Frees what a closed window leaves behind. Its controls can still be there, hidden, and
+/// Windows still tells them about changes to the theme or the display.
 fn discard(stats: Option<Stats>) {
-    if let Some(stats) = stats {
-        // SAFETY: the image list this window made; the lists using it share it and leave
-        // it alone.
-        let _ = unsafe { ImageList_Destroy(Some(stats.images)) };
+    let Some(stats) = stats else {
+        return;
+    };
+    for list in [stats.tags, stats.tag_times, stats.timeline.list] {
+        list_set_images(list, HIMAGELIST::default());
     }
+    // SAFETY: the image list this window made, which its lists no longer use.
+    let _ = unsafe { ImageList_Destroy(Some(stats.images)) };
 }
 
 fn keep_minimum_size(dialog: HWND, edge: u32, r: &mut RECT) {
