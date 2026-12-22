@@ -124,7 +124,9 @@ In order. Each line gives the issues it closes, then what it does.
 11. **`m2/exports`: CSV, JSON and the schema.** #19, #54, #77, and the TODO's CSV export
     and per-tag per-day CSV for billing. Exports of the view as CSV (one row per path),
     tags per day as CSV, and the tree as JSON, from the tray menu and from `pt-db` so they
-    can be scripted. A document of `db.sqlite`'s tables and views.
+    can be scripted. The tray reports use the active Statistics filters and the CLI
+    accepts equivalent data filter options. The [database guide](database.md)
+    documents the schema, readable views, and report formats.
 12. **`m2/graph`: a better time graph.** TODO items: gaps for days without use (optional,
     weekends too), clicking a bar sets the date range to it, double-clicking zooms to that
     day, and per-tag times on hover.

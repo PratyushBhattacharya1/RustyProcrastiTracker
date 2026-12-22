@@ -15,8 +15,8 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use pt_core::Database;
-use pt_core::stats::{self as core_stats, export};
-use pt_store::{ExportReport, export_database, read_database};
+use pt_core::stats::{self as core_stats, export, reports::Format};
+use pt_store::{ExportReport, export_database, export_report, read_database};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Controls::Dialogs::{
     CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_ALLOWMULTISELECT,
@@ -30,6 +30,8 @@ use crate::app;
 use crate::stats;
 use crate::util::message;
 
+const CSV_FILES: &str = "CSV Files\0*.csv\0All Files\0*.*\0";
+const JSON_FILES: &str = "JSON Files\0*.json\0All Files\0*.*\0";
 const HTML_FILES: &str = "HTML Files\0*.html;*.htm\0All Files\0*.*\0";
 const EXPORT_FILES: &str = "ProcrastiTracker Database Files\0*.sqlite\0\
     ProcrastiTracker C++ Database Files\0*.PT\0All Files\0*.*\0";
@@ -84,6 +86,51 @@ pub fn export_html(owner: HWND) {
         };
         if let Err(e) = std::fs::write(&path, page) {
             failed(owner, &format!("Couldn't write {}: {e}", path.display()));
+        }
+    });
+}
+
+/// Writes a data report using the last Statistics filter, including its dates.
+pub fn report(owner: HWND, format: Format) {
+    one_at_a_time(|| {
+        let (title, name, files, extension) = match format {
+            Format::PathsCsv => ("Save Path CSV As...", "activity.csv", CSV_FILES, "csv"),
+            Format::TagsCsv => (
+                "Save Daily Tag CSV As...",
+                "tags_by_day.csv",
+                CSV_FILES,
+                "csv",
+            ),
+            Format::TreeJson => (
+                "Save Activity JSON As...",
+                "activity.json",
+                JSON_FILES,
+                "json",
+            ),
+        };
+        let Some(path) = save_file_name(owner, title, name, files, extension) else {
+            return;
+        };
+        let saved = app::with(|app| {
+            if app.is_own_database(&path) {
+                return None;
+            }
+            let db = app.db();
+            Some(export_report(
+                &path,
+                db,
+                &stats::view_filter(&db.tree),
+                format,
+                true,
+            ))
+        });
+        match saved {
+            Some(Some(Ok(()))) | None => {}
+            Some(None) => refused(owner),
+            Some(Some(Err(error))) => failed(
+                owner,
+                &format!("Couldn't write {}: {error}", path.display()),
+            ),
         }
     });
 }

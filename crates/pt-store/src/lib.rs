@@ -30,7 +30,7 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 
-pub use files::{export_database, read_database};
+pub use files::{export_database, export_report, read_database};
 pub use legacy::{ExportReport, ImportReport, export_legacy, import_legacy};
 
 /// The database file the app keeps in its data folder.

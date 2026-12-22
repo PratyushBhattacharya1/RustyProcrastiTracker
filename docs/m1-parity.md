@@ -193,3 +193,6 @@ With idle-time removal on, recent time during a pause appears after activity res
 
 A left click on the tray icon opens Statistics. The right-click menu can pause
 tracking for 15 minutes, an hour, or until resumed. The paused icon has two bars.
+
+The tray also exports the current view as path CSV, daily tag CSV, or a JSON tree.
+The same formats are available from pt-db. See the [database guide](database.md).

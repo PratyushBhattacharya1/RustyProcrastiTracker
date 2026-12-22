@@ -16,6 +16,7 @@
 pub mod edit;
 pub mod export;
 pub mod graph;
+pub mod reports;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;

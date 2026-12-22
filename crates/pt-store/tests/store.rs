@@ -1117,3 +1117,26 @@ fn migrates_v4_with_tag_targets_and_saves_idle_preferences() {
     assert!(rules.active_program("player"));
     assert!(!rules.active_program("player2"));
 }
+
+#[test]
+fn report_export_publishes_only_complete_files_and_respects_overwrite() {
+    use pt_core::stats::{Filter, reports::Format};
+    use std::io::ErrorKind;
+
+    let dir = TempDir::new("report-export");
+    let output = dir.path("view.csv");
+    let db = Database::default();
+    let filter = Filter::default();
+    std::fs::write(&output, b"existing").unwrap();
+    let error =
+        pt_store::export_report(&output, &db, &filter, Format::PathsCsv, false).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&output).unwrap(), b"existing");
+    assert_eq!(std::fs::read_dir(dir.path("")).unwrap().count(), 1);
+
+    pt_store::export_report(&output, &db, &filter, Format::PathsCsv, true).unwrap();
+    let data = std::fs::read_to_string(&output).unwrap();
+    assert!(data.contains("active_seconds"));
+    assert_eq!(data.lines().count(), 1);
+    assert_eq!(std::fs::read_dir(dir.path("")).unwrap().count(), 1);
+}

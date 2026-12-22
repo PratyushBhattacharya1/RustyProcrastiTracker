@@ -2,11 +2,15 @@
 //! writing one for the tray menu's "Export database (view)".
 
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read};
+use std::io::{self, BufWriter, ErrorKind, Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
 use pt_core::Database;
+use pt_core::stats::{
+    Filter,
+    reports::{self, Format},
+};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 use crate::legacy::{ExportReport, convert_legacy, export_legacy};
@@ -142,6 +146,33 @@ pub fn export_database(path: &Path, db: &mut Database) -> Result<Option<ExportRe
         let _ = fs::remove_file(away);
     }
     Ok(report)
+}
+
+/// Writes a CSV or JSON report beside its destination before publishing it.
+pub fn export_report(
+    path: &Path,
+    db: &Database,
+    filter: &Filter,
+    format: Format,
+    overwrite: bool,
+) -> io::Result<()> {
+    let directory = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    {
+        let mut out = BufWriter::new(temporary.as_file_mut());
+        reports::write(&mut out, db, filter, format)?;
+        out.flush()?;
+    }
+    temporary.as_file().sync_all()?;
+    let saved = if overwrite {
+        temporary.persist(path)
+    } else {
+        temporary.persist_noclobber(path)
+    };
+    saved.map(drop).map_err(Into::into)
 }
 
 #[cfg(test)]
