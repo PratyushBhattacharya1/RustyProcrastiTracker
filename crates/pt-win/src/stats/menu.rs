@@ -249,9 +249,24 @@ fn scale_selection(dialog: HWND) {
 
 /// Capture the dates and selection before opening the modal dialog.
 fn edit_in_range(dialog: HWND, delete: bool) {
-    let Some(nodes) = live_selection().filter(|nodes| !nodes.is_empty()) else {
+    let Some(nodes) = live_selection() else {
         return;
     };
+    if nodes.is_empty() {
+        let (text, title) = if delete {
+            (
+                "This deletes time from the selected nodes, so it needs a selection to work on.",
+                "Delete Time in Date Range",
+            )
+        } else {
+            (
+                "This scales the time of the selected nodes, so it needs a selection to work on.",
+                "Manual Override in Date Range",
+            )
+        };
+        message_box(dialog, text, title, MB_OK | MB_ICONEXCLAMATION);
+        return;
+    }
     let Some(filter) = with(|s| s.filter.clone()) else {
         return;
     };
