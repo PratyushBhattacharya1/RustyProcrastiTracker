@@ -18,7 +18,9 @@ or document, such as `src/statview.h`, means that file at `6400c8f`. The benchma
 (`bench\build-cpp-baseline.ps1`) exports them from that commit and patches them on the fly.
 
 Git flow: each milestone has a long-lived `milestone-N` branch, work lands through PRs from
-topic branches (`mN/<topic>`) into it, and `master` stays the C++ reference.
+topic branches (`mN/<topic>`) into it, and `master` stays the C++ reference. Codex works here
+too: `AGENTS.md` is its context file. It adds to this one without repeating it, and its
+"Working next to Claude Code" rules apply to you as well.
 
 ## Commands
 
