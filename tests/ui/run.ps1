@@ -137,31 +137,20 @@ function Get-NotificationCenter {
     if ($owner -and $owner.ProcessName -eq 'ShellExperienceHost') { $window }
 }
 
-# CI's runners have Do Not Disturb on, so notifications only show in the notification
-# center. This looks for one there and saves a picture. The steps after it don't need the
-# center, so whatever goes wrong here is printed and nothing more.
-function Show-Notification([string]$Title, [string]$Name, [IntPtr]$FocusAfter) {
-    if (-not $env:CI) { return }
-    try {
-        $center = $null
-        [Ui]::PressKey(0x4E, $true) # Win+N
-        for ($i = 0; $i -lt 50 -and -not $center; $i++) {
-            Start-Sleep -Milliseconds 100
-            $center = Get-NotificationCenter
-        }
-        if ($center) {
+function Open-NotificationCenter {
+    [Ui]::PressKey(0x4E, $true) # Win+N
+    for ($i = 0; $i -lt 50; $i++) {
+        Start-Sleep -Milliseconds 100
+        $window = Get-NotificationCenter
+        if ($window) {
             Start-Sleep -Seconds 1 # It slides in.
-            $element = [Windows.Automation.AutomationElement]::FromHandle($center)
-            $all = [Windows.Automation.Condition]::TrueCondition
-            $names = $element.FindAll([Windows.Automation.TreeScope]::Descendants, $all) |
-                ForEach-Object { $_.Current.Name }
-            $matching = @($names | Where-Object { $_ -like "*$Title*" }).Count
-            Write-Host "Notification center: $matching of $(@($names).Count) elements name '$Title'"
+            return [Windows.Automation.AutomationElement]::FromHandle($window)
         }
-        else { Write-Host 'The notification center did not open' }
-        Save-DesktopScreenshot $Name
     }
-    catch { Write-Host "Looking for the notification failed: $_" }
+    Write-Host 'The notification center did not open'
+}
+
+function Close-NotificationCenter([IntPtr]$FocusAfter) {
     # Escape would close the app's window if the center weren't in front.
     for ($i = 0; $i -lt 5 -and (Get-NotificationCenter); $i++) {
         [Ui]::PressKey(0x1B, $false)
@@ -171,6 +160,51 @@ function Show-Notification([string]$Title, [string]$Name, [IntPtr]$FocusAfter) {
         [Ui]::Activate($FocusAfter)
         Start-Sleep -Milliseconds 100
     }
+}
+
+# CI's runners have Do Not Disturb on, which hides notifications. This turns it off there.
+# No step needs that to work, so here and in Show-Notification whatever goes wrong is
+# printed and nothing more.
+function Enable-Notifications([IntPtr]$FocusAfter) {
+    if (-not $env:CI) { return }
+    try {
+        $center = Open-NotificationCenter
+        if ($center) {
+            $toggles = New-Object Windows.Automation.PropertyCondition(
+                [Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty, $true)
+            foreach ($button in $center.FindAll([Windows.Automation.TreeScope]::Descendants, $toggles)) {
+                $toggle = $button.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+                Write-Host "Notification center button '$($button.Current.Name)': $($toggle.Current.ToggleState)"
+                if ($button.Current.Name -like '*disturb*' -and $toggle.Current.ToggleState -eq 'On') {
+                    $toggle.Toggle()
+                    Start-Sleep -Seconds 1
+                    Write-Host "Do Not Disturb is now $($toggle.Current.ToggleState)"
+                }
+            }
+        }
+    }
+    catch { Write-Host "Turning Do Not Disturb off failed: $_" }
+    Close-NotificationCenter $FocusAfter
+}
+
+# Saves a picture of the desktop while the notification should show, and then looks for it
+# in the notification center, which keeps it.
+function Show-Notification([string]$Title, [string]$Name, [IntPtr]$FocusAfter) {
+    if (-not $env:CI) { return }
+    try {
+        Save-DesktopScreenshot $Name
+        $center = Open-NotificationCenter
+        if ($center) {
+            $all = [Windows.Automation.Condition]::TrueCondition
+            $names = $center.FindAll([Windows.Automation.TreeScope]::Descendants, $all) |
+                ForEach-Object { $_.Current.Name }
+            $matching = @($names | Where-Object { $_ -like "*$Title*" }).Count
+            Write-Host "Notification center: $matching of $(@($names).Count) elements name '$Title'"
+            Save-DesktopScreenshot "$Name-center"
+        }
+    }
+    catch { Write-Host "Looking for the notification failed: $_" }
+    Close-NotificationCenter $FocusAfter
 }
 
 # These use the open Statistics window's $stats, $tree, $tabs, $graph and $restore.
@@ -504,6 +538,7 @@ try {
     })
 
     Write-Host 'Set, list, change and remove a daily limit'
+    Enable-Notifications $stats
     $limited = 'UI fixture this day'
     [Ui]::Text((Find-Control $stats 1019), '')
     [void](Wait-For 'a row to set a limit on' { [Ui]::SelectTreeRow($tree, $limited) })
