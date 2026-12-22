@@ -90,7 +90,8 @@ pub fn limits(db: &Database, day: Date) -> Vec<Limit> {
         .collect()
 }
 
-/// What a limit is called: the tag's name, or the node's path.
+/// What a limit is called: the tag's name, or the node's path. Empty for a node that is
+/// gone.
 pub fn name(db: &Database, target: Target) -> String {
     match target {
         Target::Tag(slot) => {
@@ -98,7 +99,24 @@ pub fn name(db: &Database, target: Target) -> String {
             format!("Tag {}", tag.map_or("", |tag| &tag.name))
         }
         Target::Node(id) if id == db.tree.root() => "Everything".to_owned(),
+        Target::Node(id) if db.tree.get(id).is_none() => String::new(),
         Target::Node(id) => db.tree.path(id).join(" - "),
+    }
+}
+
+/// The target again after other edits, by the [`name`] it had: removing a tag moves the
+/// ones after it to other slots. `None` if it is gone.
+pub fn find(db: &Database, target: Target, name: &str) -> Option<Target> {
+    match target {
+        Target::Node(id) => db.tree.get(id).map(|_| target),
+        Target::Tag(slot) => {
+            let slots = 0..db.settings.tags.len();
+            std::iter::once(slot)
+                .filter(|slot| slots.contains(slot))
+                .chain(slots.clone())
+                .map(Target::Tag)
+                .find(|&tag| self::name(db, tag) == name)
+        }
     }
 }
 
@@ -158,15 +176,25 @@ pub fn parse_minutes(text: &str) -> Option<u16> {
 
 /// The longest name in a notification, in characters.
 const MAX_NAME: usize = 80;
+/// The most text Windows shows in a notification, in UTF-16 units.
+const MAX_ANNOUNCEMENT: usize = 255;
 
-/// The notification about limits that were just reached: a line for each.
+/// The notification about limits that were just reached: a line for each, or for as many
+/// as fit.
 pub fn announcement(db: &Database, reached: &[Limit]) -> String {
     let line = |limit: &Limit| {
         let name = short_name(db, limit.target, MAX_NAME);
         format!("{name}: {} today", format_duration(limit.used_seconds, 2))
     };
     let lines: Vec<String> = reached.iter().map(line).collect();
-    lines.join("\n")
+    let mut text = lines.join("\n");
+    let mut shown = lines.len();
+    while shown > 0 && text.encode_utf16().count() > MAX_ANNOUNCEMENT {
+        shown -= 1;
+        let rest = format!("and {} more", lines.len() - shown);
+        text = [&lines[..shown], &[rest]].concat().join("\n");
+    }
+    text
 }
 
 /// Notices when recorded time reaches a limit, once per limit and day.
@@ -456,6 +484,49 @@ mod tests {
         ours.merge_in(&db);
         assert!(limits(&ours, date(TODAY)).is_empty());
         assert!(ours.settings.tags.iter().any(|tag| tag.name == "theirs"));
+    }
+
+    #[test]
+    fn targets_are_found_again_after_edits() {
+        let (mut db, [_, docs, ..]) = sample();
+        let surfing = name(&db, Target::Tag(3));
+        let path = name(&db, Target::Node(docs));
+        let find = |db: &Database, target, name: &str| super::find(db, target, name);
+        assert_eq!(find(&db, Target::Tag(3), &surfing), Some(Target::Tag(3)));
+        assert_eq!(
+            find(&db, Target::Node(docs), &path),
+            Some(Target::Node(docs))
+        );
+        assert!(db.remove_tag(1));
+        assert_eq!(find(&db, Target::Tag(3), &surfing), Some(Target::Tag(2)));
+        assert!(db.remove_tag(2));
+        assert_eq!(find(&db, Target::Tag(3), &surfing), None);
+        db.tree.remove(docs);
+        assert_eq!(find(&db, Target::Node(docs), &path), None);
+        // Asking for the name of what is gone is no reason to stop the app.
+        assert_eq!(name(&db, Target::Node(docs)), "");
+    }
+
+    #[test]
+    fn an_announcement_says_how_many_limits_did_not_fit() {
+        let mut db = Database::default();
+        let reached: Vec<Limit> = (0..6)
+            .map(|i| Limit {
+                target: Target::Node(db.tree.insert_path(&[format!("{i}{}", "𝄞".repeat(90))])),
+                minutes: 5,
+                used_seconds: 300,
+            })
+            .collect();
+        let units = |text: &str| text.encode_utf16().count();
+        for count in 1..=reached.len() {
+            let text = announcement(&db, &reached[..count]);
+            assert!(units(&text) <= MAX_ANNOUNCEMENT, "{count}");
+            let last = text.lines().last().unwrap();
+            assert_eq!(text.lines().count(), count.min(2));
+            if count > 1 {
+                assert_eq!(last, format!("and {} more", count - 1));
+            }
+        }
     }
 
     #[test]

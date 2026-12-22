@@ -9,8 +9,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::{LVN_ITEMACTIVATE, LVS_EX_FULLROWSELECT, NMHDR};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EndDialog, GetDlgItem, IDCANCEL, IDOK, MB_ICONEXCLAMATION, MB_OK, SendMessageW, WM_COMMAND,
-    WM_INITDIALOG, WM_NEXTDLGCTL, WM_NOTIFY,
+    EndDialog, GetDlgItem, IDCANCEL, IDOK, MB_ICONEXCLAMATION, MB_OK, PostMessageW, SendMessageW,
+    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_COMMAND, WM_INITDIALOG, WM_NEXTDLGCTL, WM_NOTIFY,
 };
 
 use crate::app;
@@ -32,11 +32,14 @@ const REMOVE: i32 = 1092;
 const COLUMNS: [(&str, i32); 3] = [("For", 340), ("Daily limit", 80), ("Today", 80)];
 /// The longest name that leaves the question its second line.
 const MAX_NAME: usize = 45;
+/// Posted to the list when it comes to the front.
+const WM_REFRESH: u32 = WM_APP;
 
 thread_local! {
     static OPEN: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
-    /// What the rows of the open list are for.
-    static ROWS: RefCell<Vec<Target>> = const { RefCell::new(Vec::new()) };
+    /// What the rows of the open list are for, and their texts. Statistics can be open
+    /// at the same time, so what a row is for can change or go away.
+    static ROWS: RefCell<Vec<(Target, [String; 3])>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Asks for the daily limit of all `targets`, and sets it unless the user cancels.
@@ -55,9 +58,10 @@ pub fn ask(owner: HWND, targets: &[Target]) {
         } else {
             String::new()
         };
-        Some((name, current))
+        let names = targets.iter().map(|&target| limits::name(db, target));
+        Some((name, current, names.collect::<Vec<_>>()))
     });
-    let Some((name, current)) = question.flatten() else {
+    let Some((name, current, names)) = question.flatten() else {
         return;
     };
     let prompt = format!("{name}\r\nTime a day, such as 90 (minutes) or 1:30. 0 is no limit.");
@@ -72,13 +76,12 @@ pub fn ask(owner: HWND, targets: &[Target]) {
         );
         return;
     };
-    set(targets, minutes);
-}
-
-fn set(targets: &[Target], minutes: u16) {
     app::with(|app| {
-        for &target in targets {
-            limits::set(app.db_mut(), target, minutes);
+        for (&target, name) in targets.iter().zip(&names) {
+            // Statistics can remove a tag while the list asks this.
+            if let Some(target) = limits::find(app.db(), target, name) {
+                limits::set(app.db_mut(), target, minutes);
+            }
         }
     });
 }
@@ -93,7 +96,8 @@ fn control(dialog: HWND, id: i32) -> HWND {
     unsafe { GetDlgItem(Some(dialog), id) }.unwrap_or_default()
 }
 
-/// Fills the list anew and selects a row in it.
+/// Fills the list anew and selects a row in it. If only the times differ from what it
+/// shows, the rest stays as it is, scrolled to where it was.
 fn fill(dialog: HWND, selected: usize) {
     let rows = app::with(|app| {
         let db = app.db();
@@ -112,6 +116,16 @@ fn fill(dialog: HWND, selected: usize) {
         return;
     };
     let list = control(dialog, LIST);
+    let same = ROWS.with_borrow(|old| {
+        let mut pairs = old.iter().zip(&rows);
+        old.len() == rows.len() && pairs.all(|(a, b)| a.0 == b.0 && a.1[..2] == b.1[..2])
+    });
+    if same && !rows.is_empty() {
+        for (i, (_, [.., today])) in rows.iter().enumerate() {
+            list_set_text(list, i, 2, today, None);
+        }
+        return;
+    }
     list_clear(list);
     for (i, (_, [name, limit, today])) in rows.iter().enumerate() {
         list_insert(list, i, name, -1);
@@ -137,19 +151,28 @@ fn fill(dialog: HWND, selected: usize) {
         // SAFETY: a control of this dialog.
         let _ = unsafe { EnableWindow(control(dialog, id), !rows.is_empty()) };
     }
-    ROWS.set(rows.into_iter().map(|(target, _)| target).collect());
+    ROWS.set(rows);
 }
 
 /// Changes or removes the limit in the selected row.
 fn edit_selected(dialog: HWND, remove: bool) {
-    let row = list_focused(control(dialog, LIST));
-    let target = row.and_then(|row| ROWS.with_borrow(|rows| rows.get(row).copied()));
-    let (Some(row), Some(target)) = (row, target) else {
+    let Some(row) = list_focused(control(dialog, LIST)) else {
         return;
     };
-    if remove {
-        set(&[target], 0);
-    } else {
+    let Some((target, [name, ..])) = ROWS.with_borrow(|rows| rows.get(row).cloned()) else {
+        return;
+    };
+    // What the row is for may be gone, or in another slot, since the list was filled.
+    let target = app::with(|app| {
+        let target = limits::find(app.db(), target, &name)?;
+        if remove {
+            limits::set(app.db_mut(), target, 0);
+        }
+        Some(target)
+    });
+    if let Some(target) = target.flatten()
+        && !remove
+    {
         ask(dialog, &[target]);
     }
     fill(dialog, row);
@@ -170,7 +193,20 @@ extern "system" fn limits_proc(
                 list_add_column(list, i as i32, name, dpi_scale(dialog, width));
             }
             theme::attach(dialog);
+            ROWS.set(Vec::new());
             fill(dialog, 0);
+            1
+        }
+        WM_ACTIVATE => {
+            if u32::from(wparam.0 as u16) != WA_INACTIVE {
+                // Not before the dialog has given the focus back to one of its controls.
+                // SAFETY: queues a message for this dialog.
+                let _ = unsafe { PostMessageW(Some(dialog), WM_REFRESH, WPARAM(0), LPARAM(0)) };
+            }
+            0
+        }
+        WM_REFRESH => {
+            fill(dialog, list_focused(control(dialog, LIST)).unwrap_or(0));
             1
         }
         WM_COMMAND => {
@@ -178,6 +214,9 @@ extern "system" fn limits_proc(
                 CHANGE => edit_selected(dialog, false),
                 REMOVE => edit_selected(dialog, true),
                 id if id == IDCANCEL.0 || id == IDOK.0 => {
+                    // If Statistics was opened after this, Windows only hides this dialog
+                    // until that closes. Daily Limits can open anew meanwhile.
+                    OPEN.set(HWND::default());
                     // SAFETY: ends this dialog.
                     let _ = unsafe { EndDialog(dialog, id as isize) };
                 }
