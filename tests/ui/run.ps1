@@ -236,6 +236,33 @@ function Wait-NoSelectedBar([string]$After) {
     })
 }
 
+# These use the open Statistics window's $stats and its tag list $tags.
+function Get-TagCount {
+    [Ui]::Send($tags, 0x1004, 0, [IntPtr]::Zero).ToInt32() # LVM_GETITEMCOUNT
+}
+
+function Add-Tag([string]$Name) {
+    $count = Get-TagCount
+    [Ui]::Post($stats, [Ui]::Command, 1049, [IntPtr]::Zero)
+    $question = Find-Window '#32770' 'Add Tag'
+    [Ui]::Text((Find-Control $question 1048), $Name)
+    [Ui]::Post($question, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $question
+    [void](Wait-For 'the added tag' { (Get-TagCount) -eq $count + 1 })
+}
+
+# Chooses Remove in the menu of the focused tag, and returns the question.
+function Open-RemoveTag {
+    [void](Wait-For 'the Statistics window to get focus' {
+        [Ui]::Activate($stats)
+        [Ui]::GetForegroundWindow() -eq $stats
+    })
+    [Ui]::Post($stats, 0x007B, $tags.ToInt32(), [IntPtr](-1)) # WM_CONTEXTMENU, from the keyboard
+    $menu = Find-Window '#32768'
+    [Ui]::Post($menu, 0x0100, 0x4D, [IntPtr]::Zero) # WM_KEYDOWN, M
+    Find-Window '#32770' 'ProcrastiTracker'
+}
+
 # Presses the button itself, which takes the focus, and expects the given period back.
 function Restore-GraphRange([int]$Period) {
     [void](Wait-For 'the Statistics window to get focus' {
@@ -490,6 +517,28 @@ try {
     })
     if (-not [Ui]::SelectTreeRow($tree, $visible)) { throw 'Tagging fixture row is missing' }
     [Ui]::Post($stats, [Ui]::Command, 1035, [IntPtr]::Zero)
+    Write-Host 'Removing a tag takes the one it asked about, also after another was removed'
+    $count = Get-TagCount
+    Add-Tag 'UI first spare tag'
+    Add-Tag 'UI second spare tag'
+    $question = Open-RemoveTag
+    [Ui]::Post($main, [Ui]::Command, 0x4142, [IntPtr]::Zero) # AB
+    $about = Find-Window '#32770' 'About'
+    [Ui]::Post($question, [Ui]::Command, 1, [IntPtr]::Zero)
+    [void](Wait-For 'the question to hide' { -not [Ui]::IsWindowVisible($question) })
+    if ((Get-TagCount) -ne $count + 2) { throw 'The answer did not wait for About' }
+    [Ui]::Post($tags, 0x0100, 0x26, [IntPtr]::Zero) # WM_KEYDOWN, VK_UP
+    [void](Wait-For 'the first spare tag to get focus' {
+        [Ui]::Send($tags, 0x100C, -1, [IntPtr]1).ToInt32() -eq $count # LVM_GETNEXTITEM, LVNI_FOCUSED
+    })
+    $second = Open-RemoveTag
+    [Ui]::Post($second, [Ui]::Command, 1, [IntPtr]::Zero)
+    Close-Wait $second
+    [void](Wait-For 'the first spare tag to go' { (Get-TagCount) -eq $count + 1 })
+    [Ui]::Post($about, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $question
+    [void](Wait-For 'the second spare tag to go' { (Get-TagCount) -eq $count })
+
     Write-Host 'Include and exclude a custom tag in Statistics'
     [Ui]::Post($stats, [Ui]::Command, 1050, [IntPtr]::Zero)
     $filters = Find-Window '#32770' 'Statistics Filters'

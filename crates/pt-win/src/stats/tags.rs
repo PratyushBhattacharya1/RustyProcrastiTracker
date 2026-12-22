@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 
-use pt_core::limits::{self, Target};
+use pt_core::limits::Target;
 use pt_core::{Rgb, Tag};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::app::{self, App};
+use crate::app;
 use crate::controls::{
     Brush, list_clear, list_edit_label, list_focused, list_hit, list_insert, list_rect,
     list_select, list_set_images, tree_caret, tree_hit, tree_item, tree_item_rect, tree_select,
@@ -78,11 +78,11 @@ fn rename(list: HWND, index: usize) {
 
 /// Where the tag `name`, which was in slot `index`, is now. A dialog opened over a question
 /// about it holds up the answer, and tags can be removed or renamed until that arrives.
-fn slot_now(app: &App, index: usize, name: &str) -> Option<usize> {
-    match limits::find(app.db(), Target::Tag(index), name)? {
-        Target::Tag(index) => Some(index),
-        Target::Node(_) => None,
+fn slot_now(tags: &[Tag], index: usize, name: &str) -> Option<usize> {
+    if tags.get(index).is_some_and(|tag| tag.name == name) {
+        return Some(index);
     }
+    tags.iter().position(|tag| tag.name == name)
 }
 
 fn recolor(dialog: HWND, index: usize) {
@@ -105,8 +105,9 @@ fn recolor(dialog: HWND, index: usize) {
     CUSTOM_COLORS.set(custom);
     if picked {
         app::with(|app| {
-            if let Some(index) = slot_now(app, index, &name) {
-                app.db_mut().settings.tags[index].color = Rgb::from_colorref(choice.rgbResult.0);
+            let tags = &mut app.db_mut().settings.tags;
+            if let Some(index) = slot_now(tags, index, &name) {
+                tags[index].color = Rgb::from_colorref(choice.rgbResult.0);
             }
         });
         refresh();
@@ -138,7 +139,7 @@ fn remove(dialog: HWND, index: usize) {
         return;
     }
     let removed = app::with(|app| {
-        let index = slot_now(app, index, &name)?;
+        let index = slot_now(&app.settings().tags, index, &name)?;
         app.remove_tag(index).then_some(index)
     });
     let Some(index) = removed.flatten() else {
@@ -406,5 +407,26 @@ fn tag_menu(dialog: HWND, list: HWND, point: POINT, catalog: &[Tag], index: Opti
         (LIMIT, Some(index)) => crate::limits::ask(dialog, &[Target::Tag(index)]),
         (command, Some(index)) if command >= FIRST_TAG => swap_colors(index, command - FIRST_TAG),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tag_is_found_after_others_were_removed() {
+        let tag = |name: &str| Tag {
+            name: name.into(),
+            color: Rgb::from_colorref(0),
+            daily_limit: 0,
+        };
+        let mut tags = vec![tag("UNTAGGED"), tag("work"), tag("games"), tag("news")];
+        assert_eq!(slot_now(&tags, 2, "games"), Some(2));
+        tags.remove(1);
+        assert_eq!(slot_now(&tags, 2, "games"), Some(1));
+        assert_eq!(slot_now(&tags, 2, "news"), Some(2));
+        tags.remove(1);
+        assert_eq!(slot_now(&tags, 2, "games"), None);
     }
 }
