@@ -820,6 +820,30 @@ try {
     Close-Wait $stats
     Close-Wait $limits
 
+    Write-Host 'An answer held up by another dialog goes to the row it was asked about'
+    [Ui]::Post($main, [Ui]::Command, 0x5354, [IntPtr]::Zero) # ST
+    $stats = Find-Window '#32770' 'Statistics View'
+    $tree = Find-Control $stats 1000
+    [void](Wait-For 'a row to scale' { [Ui]::SelectTreeRow($tree, 'UI graph Monday') })
+    [Ui]::Post($stats, [Ui]::Command, 0x4D4F, [IntPtr]::Zero) # MO
+    $inputDialog = Find-Window '#32770' 'Manual Override'
+    [Ui]::Text((Find-Control $inputDialog 1048), '50')
+    [Ui]::Post($main, [Ui]::Command, 0x4142, [IntPtr]::Zero) # AB
+    $about = Find-Window '#32770' 'About'
+    [Ui]::Post($inputDialog, [Ui]::Command, 1, [IntPtr]::Zero)
+    [void](Wait-For 'the question to hide' { -not [Ui]::IsWindowVisible($inputDialog) })
+    if (-not [Ui]::SelectTreeRow($tree, 'UI graph Friday')) { throw 'The other row is missing' }
+    [Ui]::Post($about, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $inputDialog
+    [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
+    foreach ($row in @(@('UI graph Monday', 300), @('UI graph Friday', 600))) {
+        if ([int](Run-Tool $python @($dbScript, 'sample', $db, $row[0])) -ne $row[1]) {
+            throw 'Manual Override did not scale the row it asked about'
+        }
+    }
+    [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $stats
+
     Write-Host 'Every dialog opens again after closing under another one'
     foreach ($dialog in @(
         @(0x5354, 'Statistics View'), @(0x5452, 'Tracking Rules'),
