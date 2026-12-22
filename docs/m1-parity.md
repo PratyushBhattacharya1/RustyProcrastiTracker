@@ -186,3 +186,7 @@ rewrite titles before new samples are recorded. Saved rules are kept in SQLite.
 
 Auto-tag rules can assign tags to new nodes or to existing nodes without a tag.
 Substring matching ignores case. The first matching rule assigns the tag.
+
+A Tracking Rule can keep a foreground program active. Advanced Settings can
+count camera or microphone use as activity and discard time before an idle timeout.
+With idle-time removal on, recent time during a pause appears after activity resumes.

@@ -636,6 +636,7 @@ fn load_settings(conn: &Connection) -> Result<(Settings, Vec<usize>, bool), Erro
                     pattern,
                     field: Field::Title,
                 },
+                "active-program" => Rule::ActiveProgram { pattern },
                 "tag-substring" | "tag-regex" => {
                     let raw: Option<i64> = row.get(3)?;
                     let slot = raw
@@ -793,6 +794,7 @@ fn write_settings(tx: &Transaction<'_>, settings: &Settings) -> rusqlite::Result
     )?;
     for (i, rule) in settings.rules.iter().enumerate() {
         let (kind, pattern, replacement, slot) = match rule {
+            Rule::ActiveProgram { pattern } => ("active-program", pattern, "", None),
             Rule::Rewrite {
                 pattern,
                 replacement,

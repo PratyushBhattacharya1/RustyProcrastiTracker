@@ -9,11 +9,13 @@
 //! a while if the browser is busy, which the C++ app notes can block it. Here only this
 //! thread waits; the main thread doesn't send another request until it answers.
 
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 
 use pt_core::Settings;
-use pt_core::track::{self, LocalTime};
+use pt_core::rules::Rules;
+use pt_core::track::{self, LocalTime, RawInput};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Threading::{
@@ -45,13 +47,15 @@ pub enum Observation {
         site: String,
         title: String,
         idle_seconds: u32,
+        activity_ms: u64,
+        input: RawInput,
         at: LocalTime,
     },
 }
 
 /// The main thread's end of the sampler thread.
 pub struct Sampler {
-    requests: Sender<Settings>,
+    requests: Sender<(Settings, Option<Arc<Rules>>)>,
     observations: Receiver<Observation>,
     waiting: bool,
 }
@@ -60,7 +64,7 @@ impl Sampler {
     /// Starts the thread. It posts [`WM_SAMPLED`] to `notify` whenever an observation
     /// is ready.
     pub fn start(notify: HWND) -> Result<Sampler, String> {
-        let (requests, incoming) = mpsc::channel::<Settings>();
+        let (requests, incoming) = mpsc::channel::<(Settings, Option<Arc<Rules>>)>();
         let (outgoing, observations) = mpsc::channel();
         let notify = notify.0 as usize;
         thread::Builder::new()
@@ -71,8 +75,13 @@ impl Sampler {
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
                 let mut address_bar = None;
                 let mut controllers = Controllers::default();
-                for settings in incoming {
-                    let seen = observe(&settings, &mut address_bar, &mut controllers);
+                for (settings, rules) in incoming {
+                    let seen = observe(
+                        &settings,
+                        rules.as_deref(),
+                        &mut address_bar,
+                        &mut controllers,
+                    );
                     if outgoing.send(seen).is_err() {
                         break;
                     }
@@ -97,8 +106,13 @@ impl Sampler {
     }
 
     /// Asks for a look at the foreground window, unless the last one hasn't come back.
-    pub fn request(&mut self, settings: &Settings) {
-        if !self.waiting && self.requests.send(settings.clone()).is_ok() {
+    pub fn request(&mut self, settings: &Settings, rules: Option<&Arc<Rules>>) {
+        if !self.waiting
+            && self
+                .requests
+                .send((settings.clone(), rules.cloned()))
+                .is_ok()
+        {
             self.waiting = true;
         }
     }
@@ -121,29 +135,56 @@ impl Sampler {
 /// rest of startup, and many sessions never need it.
 fn observe(
     settings: &Settings,
+    rules: Option<&Rules>,
     address_bar: &mut Option<Option<AddressBar>>,
     controllers: &mut Controllers,
 ) -> Observation {
     // SAFETY: no preconditions.
     let window = unsafe { GetForegroundWindow() };
     if window.is_invalid() {
+        ACTIVITY.continuous(tick_ms(), settings.sample_seconds, false);
         return Observation::Nothing;
     }
     let fullscreen = is_fullscreen(window);
     controllers.update(settings);
-    let since_input = ACTIVITY.since_input_ms(tick_ms()) / 1000;
-    let since_input = u32::try_from(since_input).unwrap_or(u32::MAX);
+    let now = tick_ms();
+    let configured =
+        settings.capture_counts_as_input || rules.is_some_and(Rules::has_active_programs);
+    let mut process = configured.then(|| process_name(window)).flatten();
+    if configured && process.as_deref().is_none_or(track::is_ignored) {
+        ACTIVITY.continuous(now, settings.sample_seconds, false);
+        return Observation::Nothing;
+    }
+    let program_active = process
+        .as_deref()
+        .is_some_and(|name| rules.is_some_and(|rules| rules.active_program(name)));
+    let device_active = settings.capture_counts_as_input && crate::capture_activity::active();
+    ACTIVITY.continuous(
+        now,
+        settings.sample_seconds,
+        program_active || device_active,
+    );
+    let activity_ms = ACTIVITY.activity_ms();
+    let since_input = u32::try_from(now.saturating_sub(activity_ms) / 1000).unwrap_or(u32::MAX);
     let idle_seconds = track::idle_seconds(settings, since_input, fullscreen);
     if track::is_idle(settings, idle_seconds) {
         return Observation::Idle;
     }
     let at = local_now();
-    let Some(process) = process_name(window) else {
+    if !configured {
+        process = process_name(window);
+    }
+    let Some(process) = process else {
         return Observation::Nothing;
     };
     if track::is_ignored(&process) {
         return Observation::Nothing;
     }
+    let Some(title) = window_title(window) else {
+        return Observation::Nothing;
+    };
+    // Take input before a slow browser request can span the next activity epoch.
+    let input = ACTIVITY.take_input();
     let url = if track::reads_address_bar(&process) {
         address_bar
             .get_or_insert_with(|| AddressBar::new().ok())
@@ -152,14 +193,13 @@ fn observe(
     } else {
         String::new()
     };
-    let Some(title) = window_title(window) else {
-        return Observation::Nothing;
-    };
     Observation::Window {
         program: process,
         site: track::url_site(&url).to_owned(),
         title,
         idle_seconds,
+        activity_ms,
+        input,
         at,
     }
 }

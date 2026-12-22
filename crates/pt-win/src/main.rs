@@ -25,6 +25,8 @@ mod address_bar;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod capture_activity;
+#[cfg(windows)]
 mod controller;
 #[cfg(windows)]
 mod controls;

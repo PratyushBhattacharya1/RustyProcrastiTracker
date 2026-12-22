@@ -37,12 +37,13 @@ const SAMPLE_LABEL: i32 = 1072;
 const TARGET_TAG: i32 = 1073;
 const TAG_EXISTING: i32 = 1074;
 const MAX_INPUT: usize = 4096;
-const KINDS: [&str; 5] = [
+const KINDS: [&str; 6] = [
     "Rewrite title",
     "Exclude program",
     "Exclude title",
     "Tag by substring",
     "Tag by regex",
+    "Keep program active",
 ];
 
 thread_local! {
@@ -146,6 +147,7 @@ fn kind(rule: &Rule) -> usize {
             mode: TagMatch::Regex,
             ..
         } => 4,
+        Rule::ActiveProgram { .. } => 5,
     }
 }
 
@@ -155,7 +157,9 @@ fn parts(rule: &Rule) -> (&str, &str) {
             pattern,
             replacement,
         } => (pattern, replacement),
-        Rule::Exclude { pattern, .. } | Rule::Tag { pattern, .. } => (pattern, ""),
+        Rule::Exclude { pattern, .. }
+        | Rule::Tag { pattern, .. }
+        | Rule::ActiveProgram { pattern } => (pattern, ""),
     }
 }
 
@@ -167,7 +171,7 @@ fn refresh(dialog: HWND, rules: &[Rule], tags: &[String], index: Option<usize>) 
         let label = KINDS[kind(rule)];
         let row = match rule {
             Rule::Rewrite { .. } => format!("{label}: {pattern} -> {replacement}"),
-            Rule::Exclude { .. } => format!("{label}: {pattern}"),
+            Rule::Exclude { .. } | Rule::ActiveProgram { .. } => format!("{label}: {pattern}"),
             Rule::Tag { slot, .. } => {
                 let name = tags.get(*slot).map_or("Missing tag", String::as_str);
                 format!("{label}: {pattern} -> {name}")
@@ -333,7 +337,7 @@ fn set_text(dialog: HWND, id: i32, value: &str) {
 
 fn update_fields(dialog: HWND) {
     let selected = combo_selected(control(dialog, KIND));
-    let sample_label = if selected == Some(1) {
+    let sample_label = if matches!(selected, Some(1 | 5)) {
         "&Program name"
     } else if matches!(selected, Some(3 | 4)) {
         "Sam&ple node name"
@@ -407,6 +411,7 @@ extern "system" fn rule_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             field: Field::Title,
             pattern,
         },
+        5 => Rule::ActiveProgram { pattern },
         3 | 4 => Rule::Tag {
             mode: if selected == 3 {
                 TagMatch::Substring
@@ -438,6 +443,15 @@ extern "system" fn rule_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let label = compiled
                 .tag_for_name(&sample, tags.len())
                 .map_or("No matching tag", |i| tags[i].as_str());
+            set_text(dialog, RESULT, label);
+            return 1;
+        }
+        if selected == 5 {
+            let label = if compiled.active_program(&sample) {
+                "Always active"
+            } else {
+                "Normal idle rules"
+            };
             set_text(dialog, RESULT, label);
             return 1;
         }

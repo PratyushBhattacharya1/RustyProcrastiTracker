@@ -113,7 +113,10 @@ In order. Each line gives the issues it closes, then what it does.
 9. **`m2/idle`: what counts as active.** #86, #90, #42. Programs that never count as idle
    while in front (video players), the webcam or microphone being in use (Windows records
    this in the registry), and an option to take back the minutes before going idle
-   instead of counting them.
+   instead of counting them. Tracking Rules can keep a matching foreground program
+   active. Advanced Settings can count camera or microphone use and discard time
+   during pauses that reach the idle threshold. Both settings default to off.
+   SQLite schema 5 keeps earlier tracking rules and tag targets.
 10. **`m2/tray`: pausing and tray clicks.** #3 and #59, and the TODO's left click. Pause
     tracking from the tray menu (15 minutes, an hour, until resumed) with the icon showing
     it. A left click opens the statistics; a right click opens the menu.

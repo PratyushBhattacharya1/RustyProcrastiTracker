@@ -1076,3 +1076,44 @@ fn migrates_v3_with_rules_and_persists_auto_tags() {
     let (saved, _) = store.load().unwrap();
     assert_eq!(saved.settings.rules, db.settings.rules);
 }
+
+#[test]
+fn migrates_v4_with_tag_targets_and_saves_idle_preferences() {
+    use pt_core::rules::{Rule, TagMatch};
+
+    let dir = TempDir::new("v4-idle");
+    let path = dir.path(DB_FILE);
+    let mut db = Database::default();
+    let original = Rule::Tag {
+        mode: TagMatch::Substring,
+        pattern: "film".into(),
+        slot: 2,
+    };
+    db.settings.rules.push(original.clone());
+    let store = Store::create(&path, &mut db).unwrap();
+    store
+        .connection()
+        .execute_batch(
+            "DELETE FROM settings WHERE key IN ('capture_counts_as_input', 'discard_idle_tail');
+         PRAGMA user_version = 4;",
+        )
+        .unwrap();
+    drop(store);
+
+    let mut store = Store::open(&path).unwrap();
+    let (mut db, _) = store.load().unwrap();
+    assert_eq!(db.settings.rules, [original]);
+    assert!(!db.settings.capture_counts_as_input && !db.settings.discard_idle_tail);
+    db.settings.capture_counts_as_input = true;
+    db.settings.discard_idle_tail = true;
+    db.settings.rules.push(Rule::ActiveProgram {
+        pattern: "^player$".into(),
+    });
+    store.save(&mut db).unwrap();
+
+    let (loaded, _) = store.load().unwrap();
+    assert_eq!(loaded.settings, db.settings);
+    let rules = pt_core::rules::Rules::compile(&loaded.settings.rules).unwrap();
+    assert!(rules.active_program("player"));
+    assert!(!rules.active_program("player2"));
+}

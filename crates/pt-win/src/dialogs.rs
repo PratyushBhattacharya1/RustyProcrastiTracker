@@ -40,7 +40,7 @@ const IDC_VERSION: i32 = 1040;
 const IDC_DONT_TRACK: i32 = 1011;
 
 /// The Advanced Settings controls and the setting each one edits.
-const SETTING_CONTROLS: [(i32, &str); 11] = [
+const SETTING_CONTROLS: [(i32, &str); 13] = [
     (1027, "sample_seconds"),
     (1028, "idle_seconds"),
     (1029, "semi_idle_seconds"),
@@ -52,11 +52,13 @@ const SETTING_CONTROLS: [(i32, &str); 11] = [
     (1041, "fullscreen_counts_as_input"),
     (1035, "away_auto_minutes"),
     (1036, "day_start_hour"),
+    (1075, "capture_counts_as_input"),
+    (1076, "discard_idle_tail"),
 ];
 
 /// The settings shown as check boxes; the rest are number boxes.
 fn is_check_box(setting: &str) -> bool {
-    setting.ends_with("_counts_as_input")
+    setting.ends_with("_counts_as_input") || setting == "discard_idle_tail"
 }
 
 thread_local! {
@@ -400,14 +402,8 @@ mod tests {
     #[test]
     fn every_setting_control_names_a_setting() {
         for (_, setting) in SETTING_CONTROLS {
-            assert!(pt_core::Settings::range(setting).is_some(), "{setting}");
+            let range = pt_core::Settings::range(setting).expect(setting);
+            assert_eq!(is_check_box(setting), range == (0, 1), "{setting}");
         }
-        assert_eq!(
-            SETTING_CONTROLS
-                .iter()
-                .filter(|c| is_check_box(c.1))
-                .count(),
-            2
-        );
     }
 }

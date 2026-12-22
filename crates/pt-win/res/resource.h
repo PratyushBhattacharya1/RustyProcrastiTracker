@@ -95,6 +95,8 @@
 #define IDC_RULE_SAMPLE_LABEL            1072
 #define IDC_RULE_TARGET_TAG              1073
 #define IDC_RULE_TAG_EXISTING            1074
+#define IDC_CAPTURE_COUNTS_AS_INPUT      1075
+#define IDC_DISCARD_IDLE_TAIL            1076
 #define IDC_STATIC                      -1
 
 // Next default values for new objects

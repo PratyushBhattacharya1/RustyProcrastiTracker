@@ -35,6 +35,9 @@ pub enum Rule {
         field: Field,
         pattern: String,
     },
+    ActiveProgram {
+        pattern: String,
+    },
     Tag {
         mode: TagMatch,
         pattern: String,
@@ -47,7 +50,8 @@ impl Rule {
         match self {
             Self::Rewrite { pattern, .. }
             | Self::Exclude { pattern, .. }
-            | Self::Tag { pattern, .. } => pattern,
+            | Self::Tag { pattern, .. }
+            | Self::ActiveProgram { pattern } => pattern,
         }
     }
 }
@@ -64,6 +68,7 @@ pub struct Rules {
     excludes: Vec<(Field, Regex)>,
     rewrites: Vec<(Regex, String)>,
     tags: Vec<(TagPattern, usize)>,
+    active_programs: Vec<Regex>,
 }
 
 impl Rules {
@@ -96,9 +101,22 @@ impl Rules {
                 }
                 Rule::Exclude { field, .. } => compiled.excludes.push((*field, regex)),
                 Rule::Tag { slot, .. } => compiled.tags.push((TagPattern::Regex(regex), *slot)),
+                Rule::ActiveProgram { .. } => compiled.active_programs.push(regex),
             }
         }
         Ok(compiled)
+    }
+
+    /// Whether there are configured programs that run while idle.
+    pub fn has_active_programs(&self) -> bool {
+        !self.active_programs.is_empty()
+    }
+
+    /// Whether this foreground program is configured to keep tracking active.
+    pub fn active_program(&self, name: &str) -> bool {
+        self.active_programs
+            .iter()
+            .any(|regex| regex.is_match(name))
     }
 
     /// Applies matching rules to existing untagged nodes. A node-level tag takes
