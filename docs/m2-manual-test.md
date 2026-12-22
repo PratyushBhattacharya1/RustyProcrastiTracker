@@ -11,15 +11,30 @@ milestone 1 can't open the file after that. A copy from before the upgrade stays
 (`db_BEFORE_UPGRADE_1.sqlite`), but don't point this build at a folder that another version
 still uses.
 
-1. Close the app that uses the database, copy its `db.sqlite` (or `db.PT`) into a new, empty
-   folder, and start that app again.
-2. Build with `cargo build --release -p pt-win`.
-3. Start it from PowerShell with that folder and a window class of its own, so that it can
-   run beside an installed copy:
+1. In the repository folder, build into a folder of its own, so that this can't replace a
+   build you are using:
 
    ```powershell
-   $env:PT_DATA_DIR = "$HOME\pt-m2-test"; $env:PT_WINDOW_CLASS = "PT_M2_TEST"; .\target\release\procrastitracker.exe
+   cargo build --release -p pt-win --target-dir target\m2
    ```
+
+2. Close the app you use now with Exit in its tray menu, so that it saves everything. Copy
+   its database into a new folder, `$HOME\pt-m2-test`, then start that app again the way
+   you usually do. The database is `db.PT` for the C++ app and `db.sqlite`
+   for the Rust app. If there is a `db.sqlite-wal` beside it even after Exit, copy that too:
+   it holds the latest changes.
+3. Start the test build in a new PowerShell window, in the repository folder:
+
+   ```powershell
+   $env:PT_DATA_DIR = "$HOME\pt-m2-test"; $env:PT_WINDOW_CLASS = "PT_M2_TEST"; .\target\m2\release\procrastitracker.exe
+   ```
+
+**Always start it with that whole line**, also after a restart of Windows. Without the first
+two parts it would use the installed app's data folder and upgrade the database there. Use
+that PowerShell window for nothing else.
+
+The two apps have the same tray icon. Only the test build's menu has Pause Tracking. Edit,
+merge and delete only in that one.
 
 ## First start
 
