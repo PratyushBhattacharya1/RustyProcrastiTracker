@@ -199,13 +199,30 @@ impl Watch {
         self.spare_seconds = 0;
     }
 
-    /// Returns the limits that `seconds` just recorded on `day` reached.
-    pub fn recorded(&mut self, db: &Database, day: Date, seconds: u32) -> Vec<Limit> {
+    /// To be called after the tag in this slot was removed, which moves those after it.
+    pub fn tag_removed(&mut self, slot: usize) {
+        let reached = self.reached.drain();
+        self.reached = reached
+            .filter_map(|(target, minutes)| match target {
+                Target::Tag(i) if i == slot => None,
+                Target::Tag(i) if i > slot => Some((Target::Tag(i - 1), minutes)),
+                _ => Some((target, minutes)),
+            })
+            .collect();
+        self.changed();
+    }
+
+    /// To be called before time is recorded on `day`. That can be a day from before: the
+    /// clock or the day start setting may have changed, or a sample from before midnight
+    /// was held back. The limits it has reached by then are old news.
+    pub fn start_day(&mut self, db: &Database, day: Date) {
         if self.day != day {
-            self.day = day;
-            self.reached.clear();
-            self.spare_seconds = 0;
+            *self = Watch::new(db, day);
         }
+    }
+
+    /// Returns the limits that `seconds` just recorded on the watched day reached.
+    pub fn recorded(&mut self, db: &Database, seconds: u32) -> Vec<Limit> {
         self.spare_seconds = self.spare_seconds.saturating_sub(seconds.into());
         if self.spare_seconds > 0 {
             return Vec::new();
@@ -258,6 +275,20 @@ mod tests {
         (db, [chrome, docs, video, editor])
     }
 
+    /// Records time the way the app does, and returns what it reached.
+    fn record(
+        watch: &mut Watch,
+        db: &mut Database,
+        id: NodeId,
+        on: &str,
+        seconds: u32,
+    ) -> Vec<Target> {
+        watch.start_day(db, date(on));
+        db.tree.add_day(id, day(on, 0, seconds));
+        let reached = watch.recorded(db, seconds);
+        reached.iter().map(|l| l.target).collect()
+    }
+
     #[test]
     fn limits_add_up_branches_and_effective_tags_of_one_day() {
         let (mut db, [chrome, docs, ..]) = sample();
@@ -304,11 +335,6 @@ mod tests {
         set(&mut db, Target::Node(editor), 10);
         set(&mut db, Target::Node(chrome), 21);
         let mut watch = Watch::new(&db, date(TODAY));
-        let record = |watch: &mut Watch, db: &mut Database, id, on: &str, seconds| {
-            db.tree.add_day(id, day(on, 0, seconds));
-            let reached = watch.recorded(db, date(on), seconds);
-            reached.iter().map(|l| l.target).collect::<Vec<_>>()
-        };
         // The editor's was reached before this run started.
         assert!(record(&mut watch, &mut db, editor, TODAY, 5).is_empty());
         assert!(record(&mut watch, &mut db, video, TODAY, 54).is_empty());
@@ -347,6 +373,58 @@ mod tests {
         assert!(record(&mut watch, &mut db, editor, "2026-12-23", 600).is_empty());
         assert_eq!(watch.spare_seconds, u64::MAX);
         assert!(watch.reached.is_empty());
+    }
+
+    #[test]
+    fn going_back_to_a_day_does_not_announce_its_limits_again() {
+        let (mut db, [_, _, video, editor]) = sample();
+        set(&mut db, Target::Node(editor), 11);
+        set(&mut db, Target::Node(video), 12);
+        let mut watch = Watch::new(&db, date(TODAY));
+        assert_eq!(
+            record(&mut watch, &mut db, editor, TODAY, 60),
+            [Target::Node(editor)]
+        );
+        assert!(record(&mut watch, &mut db, editor, "2026-12-23", 5).is_empty());
+        // The day start moved, or the clock did.
+        assert!(record(&mut watch, &mut db, editor, TODAY, 5).is_empty());
+        // What that day hadn't reached still counts.
+        assert_eq!(
+            record(&mut watch, &mut db, video, TODAY, 120),
+            [Target::Node(video)]
+        );
+    }
+
+    #[test]
+    fn removing_a_tag_keeps_what_was_announced_and_what_was_not() {
+        // docs is work (1), the rest of chrome is surfing (3); 10 minutes each.
+        let (mut db, [_, docs, _, editor]) = sample();
+        db.tree.set_tag(editor, 5);
+        set(&mut db, Target::Tag(5), 11);
+        set(&mut db, Target::Tag(3), 20);
+        let mut watch = Watch::new(&db, date(TODAY));
+        assert_eq!(
+            record(&mut watch, &mut db, editor, TODAY, 60),
+            [Target::Tag(5)]
+        );
+        // Without its own tag docs counts as surfing too, which makes that 20 minutes.
+        assert!(db.remove_tag(1));
+        watch.tag_removed(1);
+        assert_eq!(db.tree.effective_tag(docs), 2);
+        assert_eq!(
+            record(&mut watch, &mut db, editor, TODAY, 5),
+            [Target::Tag(2)]
+        );
+        assert!(record(&mut watch, &mut db, editor, TODAY, 5).is_empty());
+        // The limit of a removed tag isn't mistaken for that of the tag after it.
+        set(&mut db, Target::Tag(5), 11);
+        assert!(db.remove_tag(4));
+        watch.tag_removed(4);
+        db.tree.set_tag(editor, 4);
+        assert_eq!(
+            record(&mut watch, &mut db, editor, TODAY, 5),
+            [Target::Tag(4)]
+        );
     }
 
     #[test]
