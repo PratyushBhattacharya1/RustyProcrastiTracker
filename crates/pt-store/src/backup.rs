@@ -39,10 +39,7 @@ fn backup_date(file_name: &str) -> Option<Date> {
 /// day. The old one stays until the new one is complete. Returns its path.
 pub fn write_daily_backup(store: &Store, dir: &Path, date: Date) -> Result<PathBuf, Error> {
     let path = daily_backup_path(dir, date);
-    let tmp = path.with_extension("sqlite.tmp");
-    remove_if_present(&tmp)?;
-    store.backup_to(&tmp)?;
-    fs::rename(&tmp, &path)?;
+    write_copy(store.connection(), &path)?;
     Ok(path)
 }
 
@@ -74,12 +71,20 @@ pub(crate) fn keep_old_version(conn: &Connection, path: &Path, version: i64) -> 
         .map(|name| path.with_file_name(name))
         .find(|p| !p.exists())
         .expect("some name is free");
-    // Only a complete copy gets the name that says it is one.
-    let tmp = copy.with_extension("sqlite.tmp");
+    write_copy(conn, &copy)
+}
+
+/// Writes a consistent copy of the database `conn` has open to `path`, replacing what is
+/// there. Only a complete copy gets that name. What there is of a failed one is deleted,
+/// since the disk may be full.
+fn write_copy(conn: &Connection, path: &Path) -> Result<(), Error> {
+    let tmp = path.with_extension("sqlite.tmp");
     remove_if_present(&tmp)?;
-    copy_database(conn, &tmp)?;
-    fs::rename(&tmp, &copy)?;
-    Ok(())
+    let result = copy_database(conn, &tmp).and_then(|()| Ok(fs::rename(&tmp, path)?));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// Writes a consistent copy of the database `conn` has open to `path`, which must not
