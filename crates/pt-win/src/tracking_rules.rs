@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::HSTRING;
 
 use crate::controls::{combo_add, combo_select, combo_selected};
+use crate::dialogs;
 use crate::theme;
 use crate::util::{from_wide, instance, message, resource};
 
@@ -47,17 +48,18 @@ const KINDS: [&str; 6] = [
 ];
 
 thread_local! {
-    static OPEN: Cell<bool> = const { Cell::new(false) };
+    static OPEN: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
 }
 
 struct Editor {
     rules: Vec<Rule>,
     tags: Vec<String>,
-    compiled: Option<Rules>,
-    tag_existing: bool,
 }
 
 pub fn show(owner: HWND) {
+    if dialogs::bring_to_front(&OPEN) {
+        return;
+    }
     let Some((rules, tags)) = crate::app::with(|app| {
         let settings = app.settings();
         (
@@ -67,15 +69,7 @@ pub fn show(owner: HWND) {
     }) else {
         return;
     };
-    if OPEN.replace(true) {
-        return;
-    }
-    let mut editor = Editor {
-        rules,
-        tags,
-        compiled: None,
-        tag_existing: false,
-    };
+    let mut editor = Editor { rules, tags };
     // SAFETY: the resource and callback are ours, and editor outlives the modal dialog.
     unsafe {
         DialogBoxParamW(
@@ -86,35 +80,28 @@ pub fn show(owner: HWND) {
             LPARAM((&mut editor as *mut Editor) as isize),
         );
     }
-    OPEN.set(false);
-    if let Some(compiled) = editor.compiled {
-        let applied = crate::app::with(|app| {
-            let tags_match = app
-                .settings()
-                .tags
-                .iter()
-                .map(|tag| &tag.name)
-                .eq(&editor.tags);
-            if !tags_match
-                && editor
-                    .rules
-                    .iter()
-                    .any(|rule| matches!(rule, Rule::Tag { .. }))
-            {
-                return false;
-            }
-            app.set_tracking_rules(editor.rules, compiled, editor.tag_existing);
-            true
-        });
-        if applied == Some(false) {
-            message(
-                Some(owner),
-                "Tags changed while the editor was open. Reopen Tracking Rules to try again.",
-                MB_ICONWARNING | MB_OK,
-            );
-        } else if applied == Some(true) && editor.tag_existing {
-            crate::stats::data_changed();
+    OPEN.set(HWND::default());
+}
+
+/// Puts the rules to use. The dialog does this itself, since the call that runs it only
+/// returns once every dialog opened after it is closed too.
+fn apply(dialog: HWND, rules: Vec<Rule>, tags: &[String], compiled: Rules, tag_existing: bool) {
+    let applied = crate::app::with(|app| {
+        let now = app.settings().tags.iter().map(|tag| &tag.name);
+        if !now.eq(tags) && rules.iter().any(|rule| matches!(rule, Rule::Tag { .. })) {
+            return false;
         }
+        app.set_tracking_rules(rules, compiled, tag_existing);
+        true
+    });
+    if applied == Some(false) {
+        message(
+            Some(dialog),
+            "Tags changed while the editor was open. Reopen Tracking Rules to try again.",
+            MB_ICONWARNING | MB_OK,
+        );
+    } else if applied == Some(true) && tag_existing {
+        crate::stats::data_changed();
     }
 }
 
@@ -193,6 +180,7 @@ extern "system" fn list_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             SetWindowLongPtrW(dialog, GWLP_USERDATA, lp.0);
             &*(lp.0 as *const Editor)
         };
+        dialogs::opened(dialog, &OPEN);
         refresh(
             dialog,
             &editor.rules,
@@ -213,17 +201,15 @@ extern "system" fn list_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         return 0;
     }
     if id == IDOK.0 {
-        // SAFETY: the editor is live. End the borrow before showing any modal warning.
-        let compiled = Rules::compile(unsafe { &(*editor).rules });
-        match compiled {
+        // SAFETY: the editor is live. Take copies before showing any modal warning.
+        let (rules, tags) = unsafe { ((*editor).rules.clone(), (*editor).tags.clone()) };
+        match Rules::compile(&rules) {
             Ok(compiled) => {
-                // SAFETY: the editor is live and this is its dialog.
-                unsafe {
-                    (*editor).compiled = Some(compiled);
-                    (*editor).tag_existing =
-                        IsDlgButtonChecked(dialog, TAG_EXISTING) == BST_CHECKED.0;
-                    let _ = EndDialog(dialog, 1);
-                }
+                // SAFETY: a check box of this dialog.
+                let tag_existing =
+                    unsafe { IsDlgButtonChecked(dialog, TAG_EXISTING) } == BST_CHECKED.0;
+                apply(dialog, rules, &tags, compiled, tag_existing);
+                dialogs::close(dialog, 1, &OPEN);
             }
             Err(error) => {
                 message(Some(dialog), &error, MB_ICONWARNING | MB_OK);
@@ -232,8 +218,7 @@ extern "system" fn list_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         return 1;
     }
     if id == IDCANCEL.0 {
-        // SAFETY: closes this modal dialog.
-        let _ = unsafe { EndDialog(dialog, 0) };
+        dialogs::close(dialog, 0, &OPEN);
         return 1;
     }
     if id == ADD || id == EDIT {

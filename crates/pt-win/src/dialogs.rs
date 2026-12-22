@@ -85,13 +85,32 @@ pub fn about(owner: HWND) {
     modal(owner, IDD_ABOUT, Some(about_proc), &ABOUT_OPEN);
 }
 
+/// Brings the dialog recorded in `open` to the front, and says whether there is one.
+pub fn bring_to_front(open: &'static LocalKey<Cell<HWND>>) -> bool {
+    let already = open.get();
+    if already.is_invalid() {
+        return false;
+    }
+    // SAFETY: the dialog is still open, or this fails harmlessly.
+    let _ = unsafe { SetForegroundWindow(already) };
+    true
+}
+
+/// Ends a dialog that `opened` recorded, and forgets it so that it can open again. If
+/// another dialog was opened after it, Windows only hides it until that one closes too,
+/// and until then the call that runs it doesn't return.
+pub fn close(dialog: HWND, result: isize, open: &'static LocalKey<Cell<HWND>>) {
+    if open.get() == dialog {
+        open.set(HWND::default());
+    }
+    // SAFETY: ends a dialog of this app.
+    let _ = unsafe { EndDialog(dialog, result) };
+}
+
 /// Runs a modal dialog, or brings it to the front if it is already open: the tray menu
 /// still works while one is.
 pub fn modal(owner: HWND, template: u16, proc: DLGPROC, open: &'static LocalKey<Cell<HWND>>) {
-    let already = open.get();
-    if !already.is_invalid() {
-        // SAFETY: the dialog is still open, or this fails harmlessly.
-        let _ = unsafe { SetForegroundWindow(already) };
+    if bring_to_front(open) {
         return;
     }
     // SAFETY: the template is a resource of this executable and the procedure one of
@@ -169,8 +188,7 @@ extern "system" fn settings_proc(dialog: HWND, message: u32, wparam: WPARAM, _: 
         WM_COMMAND => {
             let id = command_id(wparam);
             if id == IDCANCEL.0 {
-                // SAFETY: ends this dialog.
-                let _ = unsafe { EndDialog(dialog, id as isize) };
+                close(dialog, id as isize, &SETTINGS_OPEN);
                 return 1;
             }
             let Some(&(control, setting)) = SETTING_CONTROLS.iter().find(|c| c.0 == id) else {
@@ -299,8 +317,7 @@ extern "system" fn about_proc(dialog: HWND, message: u32, wparam: WPARAM, _: LPA
         WM_COMMAND => {
             let id = command_id(wparam);
             if id == IDOK.0 || id == IDCANCEL.0 {
-                // SAFETY: ends this dialog.
-                let _ = unsafe { EndDialog(dialog, id as isize) };
+                close(dialog, id as isize, &ABOUT_OPEN);
             }
             1
         }

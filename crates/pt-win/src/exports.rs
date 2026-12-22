@@ -14,8 +14,8 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-use pt_core::Database;
 use pt_core::stats::{self as core_stats, export, reports::Format};
+use pt_core::{Database, limits};
 use pt_store::{ExportReport, export_database, export_report, is_legacy_name, read_database};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Controls::Dialogs::{
@@ -182,12 +182,15 @@ pub fn export_view(owner: HWND) {
                 return;
             }
         };
+        // Limits stay with this database, so the view has none of them.
+        let limits = app::with(|app| limits::limits(app.db(), app::today(app.settings())).len());
         // These rules can contain private names that never appeared in the view.
         let skipped_rules = view.settings.rules.len();
         view.settings.rules.clear();
         match export_database(&path, &mut view) {
             Ok(Some(mut report)) => {
                 report.skipped_rules = skipped_rules;
+                report.skipped_limits = limits.unwrap_or(0);
                 if let Some(text) = lost_in_export(&report) {
                     message(Some(owner), &text, MB_ICONWARNING | MB_OK);
                 }
@@ -246,6 +249,12 @@ fn lost_in_export(report: &ExportReport) -> Option<String> {
         lost.push(format!(
             "Tracking rules were left out ({}).",
             report.skipped_rules
+        ));
+    }
+    if report.skipped_limits > 0 {
+        lost.push(format!(
+            "Daily limits were left out ({}).",
+            report.skipped_limits
         ));
     }
     (!lost.is_empty()).then(|| {
@@ -471,10 +480,12 @@ mod tests {
         assert_eq!(lost_in_export(&ExportReport::default()), None);
         let report = ExportReport {
             skipped_days: 3,
+            skipped_limits: 2,
             ..ExportReport::default()
         };
         let text = lost_in_export(&report).unwrap();
         assert!(text.contains("3 days"));
+        assert!(text.contains("limits were left out (2)"));
         assert!(!text.contains("tags"));
     }
 }

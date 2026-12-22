@@ -35,12 +35,11 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY};
-use windows::Win32::UI::WindowsAndMessaging::{
-    DialogBoxParamW, PostMessageW, SetForegroundWindow, WM_APP,
-};
+use windows::Win32::UI::WindowsAndMessaging::{DialogBoxParamW, PostMessageW, WM_APP};
 
 use crate::app::App;
 use crate::controls::{Brush, TrackingTip};
+use crate::dialogs;
 use crate::util::{instance, local_now, resource};
 
 /// Posted to the dialog when a tree painted while the state was busy, so its bars got
@@ -113,10 +112,7 @@ pub fn data_changed() {
 
 /// Opens the statistics window, or brings it to the front if it is open already.
 pub fn show(owner: HWND) {
-    let open = OPEN.get();
-    if !open.is_invalid() {
-        // SAFETY: the window is still open, or this fails harmlessly.
-        let _ = unsafe { SetForegroundWindow(open) };
+    if dialogs::bring_to_front(&OPEN) {
         return;
     }
     if !register_classes() {

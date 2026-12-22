@@ -170,14 +170,19 @@ pub(super) extern "system" fn dialog_proc(
         WM_DESTROY => {
             OPEN.set(HWND::default());
             let stats = STATS.with(|stats| stats.try_borrow_mut().ok().and_then(|mut s| s.take()));
-            if let Some(stats) = stats {
-                // SAFETY: the image list this window made; the lists using it share it
-                // and leave it alone.
-                let _ = unsafe { ImageList_Destroy(Some(stats.images)) };
-            }
+            discard(stats);
             0
         }
         _ => 0,
+    }
+}
+
+/// Frees what a closed window leaves behind.
+fn discard(stats: Option<Stats>) {
+    if let Some(stats) = stats {
+        // SAFETY: the image list this window made; the lists using it share it and leave
+        // it alone.
+        let _ = unsafe { ImageList_Destroy(Some(stats.images)) };
     }
 }
 
@@ -406,7 +411,9 @@ fn init(dialog: HWND) {
         page: Page::Statistics,
     };
     theme::attach(dialog);
-    STATS.with(|s| *s.borrow_mut() = Some(stats));
+    // A window closed before this one opened can still be there, hidden, and only drops
+    // its state when it goes (see `dialogs::close`).
+    discard(STATS.replace(Some(stats)));
     with(|s| {
         s.timeline_follows_range();
         s.render();
@@ -423,8 +430,7 @@ fn command(dialog: HWND, id: u16, code: u16) -> bool {
     let id_i32 = i32::from(id);
     match id {
         _ if id_i32 == IDCANCEL.0 => {
-            // SAFETY: ends this dialog.
-            let _ = unsafe { EndDialog(dialog, id_i32 as isize) };
+            dialogs::close(dialog, id_i32 as isize, &OPEN);
         }
         _ if id_i32 == IDC_MIN_FILTER && code == EN_CHANGE => change_min_filter(dialog),
         _ if id_i32 == IDC_TEXT_FILTER && code == EN_CHANGE => {
@@ -648,7 +654,7 @@ unsafe fn notify(dialog: HWND, lparam: LPARAM) -> isize {
                 else {
                     return;
                 };
-                s.graph_navigation = None;
+                s.forget_selected_bar();
                 s.filter.first = first;
                 s.filter.last = last;
                 START.set(Some(first));
@@ -881,7 +887,7 @@ impl Stats {
         let Some((first, last)) = stats::quick_range(index, today, first_day) else {
             return;
         };
-        self.graph_navigation = None;
+        self.forget_selected_bar();
         START.set(Some(first));
         self.apply_date_range(first, last);
     }

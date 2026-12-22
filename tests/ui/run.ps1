@@ -224,6 +224,14 @@ function Test-GraphRange([string]$Expected, [int]$Monday, [int]$Friday) {
     [void](Wait-For 'the graph to show' { [Ui]::IsWindowVisible($graph) })
 }
 
+# The label beside the graph names the selected bar, or asks for a click without one.
+function Wait-NoSelectedBar([string]$After) {
+    $label = Find-Control $stats 1037
+    [void](Wait-For "no bar to stay selected after $After" {
+        [Ui]::ReadText($label) -eq 'Click a bar to set the range'
+    })
+}
+
 # Presses the button itself, which takes the focus, and expects the given period back.
 function Restore-GraphRange([int]$Period) {
     [void](Wait-For 'the Statistics window to get focus' {
@@ -234,6 +242,7 @@ function Restore-GraphRange([int]$Period) {
     [void](Wait-For 'Restore Range to turn itself off' { -not [Ui]::IsWindowEnabled($restore) })
     [void](Wait-For 'the keyboard focus to stay in the window' { [Ui]::HasKeyboardFocus($stats) })
     if ((Get-GraphPeriod) -ne $Period) { throw 'Restore Range did not bring back the period' }
+    Wait-NoSelectedBar 'Restore Range'
 }
 
 $token = [guid]::NewGuid().ToString('N')
@@ -307,8 +316,11 @@ try {
     [Ui]::Text((Find-Control $rule 1067), '^PT UI (sample|grouped) ')
     [Ui]::Post($rule, [Ui]::Command, 1, [IntPtr]::Zero)
     Close-Wait $rule
+    # A dialog closed under another one only hides, but its rules have to work already.
+    [Ui]::Post($main, [Ui]::Command, 0x4142, [IntPtr]::Zero) # AB
+    $about = Find-Window '#32770' 'About'
     [Ui]::Post($editor, [Ui]::Command, 1, [IntPtr]::Zero)
-    Close-Wait $editor
+    [void](Wait-For 'Tracking Rules to hide' { -not [Ui]::IsWindowVisible($editor) })
     $sample = [Windows.Forms.Form]::new()
     $sample.Text = "PT UI rewrite $token"
     $sample.Show()
@@ -326,6 +338,9 @@ try {
     }
     [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
     Run-Tool $python @($dbScript, 'rules', $db, $processName, $token)
+    [Ui]::Post($about, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $about
+    Close-Wait $editor
     $sample.Dispose()
     $sample = $null
 
@@ -416,6 +431,16 @@ try {
     Select-Combo $stats 1044 2 # Per Month
     Restore-GraphRange 1
     Test-GraphRange 'Restore Range to recover the week' 1 1
+
+    Select-Combo $stats 1044 0
+    [Ui]::Post($graph, 0x0201, 1, $lastBar)
+    Test-GraphRange 'a click on Friday before a quick range' 0 1
+    if ([Ui]::ReadText((Find-Control $stats 1037)) -eq 'Click a bar to set the range') {
+        throw 'A click on a bar did not select it'
+    }
+    Select-Combo $stats 1039 10 # All Time
+    Test-GraphRange 'All Time to show both days' 1 1
+    Wait-NoSelectedBar 'a quick range'
 
     Write-Host 'Statistics reopens with the start from before the click on a bar'
     Select-Combo $stats 1044 0
@@ -727,6 +752,30 @@ try {
     [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
     Close-Wait $stats
     Close-Wait $limits
+
+    Write-Host 'Every dialog opens again after closing under another one'
+    foreach ($dialog in @(
+        @(0x5354, 'Statistics View'), @(0x5452, 'Tracking Rules'),
+        @(0x4153, 'Advanced Settings'), @(0x4142, 'About')
+    )) {
+        $command, $title = $dialog
+        [Ui]::Post($main, [Ui]::Command, $command, [IntPtr]::Zero)
+        $under = Find-Window '#32770' $title
+        [Ui]::Post($main, [Ui]::Command, 0x444C, [IntPtr]::Zero) # DL
+        $limits = Find-Window '#32770' 'Daily Limits'
+        [Ui]::Post($under, [Ui]::Command, 2, [IntPtr]::Zero)
+        [void](Wait-For "$title to hide" { -not [Ui]::IsWindowVisible($under) })
+        # Twice, like a double click on the tray icon: that must not open two.
+        [Ui]::Post($main, [Ui]::Command, $command, [IntPtr]::Zero)
+        [Ui]::Post($main, [Ui]::Command, $command, [IntPtr]::Zero)
+        $again = Find-Window '#32770' $title
+        [Ui]::Post($again, [Ui]::Command, 2, [IntPtr]::Zero)
+        Close-Wait $again
+        if ([Ui]::Find($app.Id, '#32770', $title) -ne [IntPtr]::Zero) { throw "$title opened twice" }
+        [Ui]::Post($limits, [Ui]::Command, 2, [IntPtr]::Zero)
+        Close-Wait $limits
+        Close-Wait $under
+    }
 
     Write-Host 'Pause stops new samples'
     [void][Ui]::Send($main, [Ui]::Command, 0x504D, [IntPtr]::Zero) # PM
