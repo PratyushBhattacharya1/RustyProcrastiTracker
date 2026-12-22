@@ -468,6 +468,30 @@ pub fn child_rows(tree: &Tree, acc: &Accumulation, view: &View, parent: &Row) ->
     }
 }
 
+/// A row of [`open_rows`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenRow {
+    /// The position in the list of the row it goes under, or `None` for the first ones.
+    pub parent: Option<usize>,
+    pub row: Row,
+}
+
+/// `rows`, and the rows under those that start out expanded, parents before children.
+/// Rows under a collapsed one are left out until someone opens it.
+pub fn open_rows(tree: &Tree, acc: &Accumulation, view: &View, rows: Vec<Row>) -> Vec<OpenRow> {
+    let mut open: Vec<OpenRow> = Vec::new();
+    let mut stack: Vec<_> = rows.into_iter().rev().map(|row| (None, row)).collect();
+    while let Some((parent, row)) = stack.pop() {
+        if row.expanded {
+            let index = Some(open.len());
+            let children = child_rows(tree, acc, view, &row);
+            stack.extend(children.into_iter().rev().map(|child| (index, child)));
+        }
+        open.push(OpenRow { parent, row });
+    }
+    open
+}
+
 /// Every row there is, expanded or not, parents before children.
 pub fn all_rows(tree: &Tree, acc: &Accumulation, view: &View) -> Vec<NodeId> {
     let mut order = Vec::new();
@@ -881,6 +905,38 @@ pub(crate) mod tests {
             [tree.root(), main, chrome, pr, news, idle]
         );
         assert_eq!(bar_scale(&tree, &acc, &top), 7200);
+
+        // The tree starts with the open rows, and opening one adds what is under it.
+        let list = |rows, view: &View| -> Vec<_> {
+            let rows = open_rows(&tree, &acc, view, rows);
+            rows.into_iter().map(|r| (r.parent, r.row.node)).collect()
+        };
+        let root = tree.root();
+        assert_eq!(
+            list(vec![top.clone()], &view),
+            [
+                (None, root),
+                (Some(0), main),
+                (Some(0), chrome),
+                (Some(0), idle)
+            ]
+        );
+        assert_eq!(list(chrome_rows, &view), [(None, pr), (None, news)]);
+        let deeper = View {
+            fold_level: 2,
+            ..view
+        };
+        assert_eq!(
+            list(vec![top], &deeper),
+            [
+                (None, root),
+                (Some(0), main),
+                (Some(0), chrome),
+                (Some(2), pr),
+                (Some(2), news),
+                (Some(0), idle)
+            ]
+        );
 
         // Time of its own stops the folding.
         tree.add_day(code, day("2026-12-02", 0, 60));

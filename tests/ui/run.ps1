@@ -212,6 +212,10 @@ function Get-GraphPeriod {
     [Ui]::Send((Find-Control $stats 1044), 0x0147, 0, [IntPtr]::Zero).ToInt32() # CB_GETCURSEL
 }
 
+function Get-TreeCount {
+    [Ui]::Send($tree, 0x1105, 0, [IntPtr]::Zero).ToInt32() # TVM_GETCOUNT
+}
+
 # Checks the days in the Statistics tree, and goes back to Time View.
 function Test-GraphRange([string]$Expected, [int]$Monday, [int]$Friday) {
     [Ui]::ClickTab($tabs, 'Statistics')
@@ -393,6 +397,18 @@ try {
     })
     Select-Combo $stats 1039 10 # All Time
     [void](Wait-For 'All Time to restore historical rows' { [Ui]::VisibleTreeRows($tree, $visible) -eq 1 })
+    Write-Host 'Rows under a closed row join the tree when it is opened'
+    $grouped = "PT UI grouped $token"
+    $items = Get-TreeCount
+    if (-not [Ui]::SelectTreeRow($tree, $processName)) { throw 'The sampled program has no row' }
+    if ([Ui]::VisibleTreeRows($tree, $grouped) -ne 0) { throw 'The sampled program started out open' }
+    [Ui]::Post($tree, 0x0100, 0x27, [IntPtr]::Zero) # WM_KEYDOWN, VK_RIGHT
+    [void](Wait-For 'the row to open' { [Ui]::VisibleTreeRows($tree, $grouped) -eq 1 })
+    if ((Get-TreeCount) -le $items) {
+        throw 'The tree held the rows under a closed row from the start'
+    }
+    [Ui]::Post($tree, 0x0100, 0x25, [IntPtr]::Zero) # VK_LEFT
+    [void](Wait-For 'the row to close' { [Ui]::VisibleTreeRows($tree, $grouped) -eq 0 })
     Write-Host 'Time View sets the date range, zooms to a day, and restores the overview'
     [Ui]::Text((Find-Control $stats 1019), 'UI graph')
     [void](Wait-For 'both graph fixture rows' {
@@ -729,6 +745,51 @@ try {
     })
     [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
     Run-Tool $python @($dbScript, 'range-delete', $db)
+    [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
+    Close-Wait $stats
+
+    Write-Host 'Selected rows under a closed row take edits before it was opened'
+    [Ui]::Post($main, [Ui]::Command, 0x5354, [IntPtr]::Zero) # ST
+    $stats = Find-Window '#32770' 'Statistics View'
+    $tree = Find-Control $stats 1000
+    Select-Combo $stats 1039 10 # All Time
+    [void](Wait-For 'All Time to show' { [Ui]::VisibleTreeRows($tree, $visible) -eq 1 })
+    if (-not [Ui]::SelectTreeRow($tree, $processName)) { throw 'The sampled program has no row' }
+    [Ui]::Post($tree, 0x0100, 0x27, [IntPtr]::Zero) # WM_KEYDOWN, VK_RIGHT
+    [void](Wait-For 'the row to open' { [Ui]::VisibleTreeRows($tree, $grouped) -eq 1 })
+    $open = Get-TreeCount
+    [Ui]::Post($tree, 0x0100, 0x25, [IntPtr]::Zero) # VK_LEFT
+    [void](Wait-For 'the row to close' { [Ui]::VisibleTreeRows($tree, $grouped) -eq 0 })
+    [Ui]::Post($tree, 0x0100, 0x27, [IntPtr]::Zero)
+    [void](Wait-For 'the row to open again' { [Ui]::VisibleTreeRows($tree, $grouped) -eq 1 })
+    if ((Get-TreeCount) -ne $open) { throw 'Opening a row again added its rows again' }
+    [void][Ui]::Send($stats, [Ui]::Command, 0x5341, [IntPtr]::Zero) # SA
+    [Ui]::Post($tree, 0x0100, 0x25, [IntPtr]::Zero)
+    [void](Wait-For 'the selected row to close' { [Ui]::VisibleTreeRows($tree, $grouped) -eq 0 })
+    Select-Combo $stats 1039 10
+    [void](Wait-For 'a refresh to leave out the rows under it' { -not [Ui]::HasTreeRow($tree, $grouped) })
+    [void][Ui]::Send($stats, [Ui]::Command, 0x4849, [IntPtr]::Zero) # HI
+    [void][Ui]::Send($main, [Ui]::QueryEndSession, 0, [IntPtr]::Zero)
+    if ([int](Run-Tool $python @($dbScript, 'hidden', $db, $grouped)) -ne 1) {
+        throw 'Hide left out a selected row under a closed one'
+    }
+    # The top row can't be hidden and is still selected.
+    [void][Ui]::Send($stats, [Ui]::Command, 0x5548, [IntPtr]::Zero) # UH
+    [void](Wait-For 'the hidden rows to return' { [Ui]::VisibleTreeRows($tree, $visible) -eq 1 })
+    if ([Ui]::HasTreeRow($tree, $grouped)) { throw 'The closed row came back open' }
+
+    Write-Host 'Rows that join the tree later show that they are selected'
+    if (-not [Ui]::ToggleTreeRow($tree, $processName)) { throw 'The sampled program did not return' }
+    [void](Wait-For 'the row to open without a key' { [Ui]::VisibleTreeRows($tree, $grouped) -eq 1 })
+    if (-not [Ui]::IsTreeRowSelected($tree, $grouped)) { throw 'A selected row lost its highlight' }
+
+    Write-Host 'The number pad opens every row, also ones that were not in the tree'
+    $items = Get-TreeCount
+    if ([Ui]::ClosedTreeRows($tree) -eq 0) { throw 'Every row was open already' }
+    [Ui]::Post($tree, 0x0100, 0x24, [IntPtr]::Zero) # VK_HOME
+    [Ui]::Post($tree, 0x0100, 0x6A, [IntPtr]::Zero) # VK_MULTIPLY
+    [void](Wait-For 'every row to open' { [Ui]::ClosedTreeRows($tree) -eq 0 })
+    if ((Get-TreeCount) -le $items) { throw 'Opening every row added none' }
     [Ui]::Post($stats, [Ui]::Command, 2, [IntPtr]::Zero)
     Close-Wait $stats
 
