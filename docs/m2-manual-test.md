@@ -20,9 +20,9 @@ still uses.
 
 2. Close the app you use now with Exit in its tray menu, so that it saves everything. Copy
    its database into a new folder, `$HOME\pt-m2-test`, then start that app again the way
-   you usually do. The database is `db.PT` for the C++ app and `db.sqlite`
-   for the Rust app. If there is a `db.sqlite-wal` beside it even after Exit, copy that too:
-   it holds the latest changes.
+   you usually do. The database is `db.PT` for the C++ app and `db.sqlite` for the Rust
+   app. If there is a `db.sqlite-wal` beside it even after Exit, copy that too: it holds the
+   latest changes.
 3. Start the test build in a new PowerShell window, in the repository folder:
 
    ```powershell
@@ -38,7 +38,8 @@ merge and delete only in that one.
 
 ## First start
 
-- [ ] Totals for All Time are the same as in the older version.
+- [ ] Totals for All Time are the same as in the older version, with the end date set to
+      yesterday in both. The older version has gone on counting today.
 - [ ] `db_BEFORE_UPGRADE_1.sqlite` is in the folder if the copy was a milestone 1 database.
 - [ ] Statistics opens and closes quickly with your real data.
 - [ ] Rows open and close with the mouse, also those beside the graph in Time View, and
@@ -52,15 +53,24 @@ merge and delete only in that one.
 - [ ] The Timeline of yesterday looks like your day, including pauses and away time.
 - [ ] Sleep and resume, locking the screen, and a restart leave no wrong or missing time.
 - [ ] After midnight, or your day start hour, time counts for the new day.
-- [ ] Nothing is lost after ending the app from Task Manager, except the last minutes (#67, #73, #109, #115).
+- [ ] Nothing is lost after ending the app from Task Manager, except the last minutes
+      (#67, #73, #109, #115). End the right one: on the Details tab, the "Image path name"
+      column shows `target\m2`.
 
 ## Tracking
 
-- [ ] A program run as administrator is recorded. Are its keys and clicks counted? (#36)
-- [ ] A rule keeps a video player active while you watch (#86).
-- [ ] With the camera and microphone setting on, a call without input isn't idle (#90).
-- [ ] With "Discard time since the last activity when idle" on, a break doesn't count (#42).
-- [ ] A game controller keeps you active, and the away question doesn't appear (#39).
+- [ ] A program run as administrator is recorded. Are its keys and clicks counted? Point at
+      its row in Statistics to see them (#36).
+- [ ] The scroll wheel is counted there too (#22).
+- [ ] A "Keep program active" rule keeps a video player active while you watch, in a window
+      and not fullscreen, which counts as active anyway (#86).
+- [ ] With "Stay active while a camera or microphone is in use" on, a call without input
+      isn't idle (#90).
+- [ ] With "Discard time since the last activity when idle" on, a break longer than "Idle
+      Time (Seconds)" doesn't count at all (#42).
+- [ ] A game controller keeps you active, and the away question doesn't appear (#39). Both
+      are off by default: turn on "Not idle if Xbox Controller activity detected", and set
+      "Show dialog when away less than (Minutes)" to 60.
 - [ ] Pausing for 15 minutes shows on the icon and ends by itself (#3).
 
 ## Tray icon
@@ -81,12 +91,23 @@ merge and delete only in that one.
 ## Data
 
 - [ ] CSV exports open correctly in your spreadsheet program, also with accents or other scripts (#19, #53).
-- [ ] Merging a second database adds its time once (#116). Merging it twice doubles it;
-      halving the date range puts it right (#112).
+- [ ] Click a tag in Statistics, select several rows with Ctrl or Shift, and press T: all
+      get the tag (#28, #104, #114).
+- [ ] Merging one of the test folder's daily backups (`db_BACKUP_...`) doubles the days in it
+      and loses nothing (#116). To undo that, show All Time up to yesterday, select the top
+      row, and enter 50 in Edit > Manual Override in Date Range (#112).
+- [ ] A full disk gives one warning, not one at every save, and saving works again once
+      there is room (#105). To try it, exit the test build, start it with `PT_DATA_DIR` set
+      to a folder on a small USB stick, set "Autosave interval (Minutes)" to 1, and fill the
+      stick.
+- [ ] A damaged database brings an offer to restore the newest daily backup (#67). Do this
+      last, because the test folder loses what came after that backup: exit the test build,
+      replace the folder's `db.sqlite` with any text file of that name, and start it again.
 
 ## Installer
 
-Only when you are ready to replace the installed app, because the installer does that.
+Only when you are ready to replace the installed app, because the installer does that. Exit
+the app and copy its data folder, `%APPDATA%\procrastitrackerdbs`, somewhere safe first.
 
 - [ ] It keeps the existing data, and the app starts with Windows.
 - [ ] What does your antivirus say? (#20, #63)
