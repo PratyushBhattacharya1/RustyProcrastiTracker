@@ -41,6 +41,7 @@ public static class Ui
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
     [DllImport("user32.dll")] private static extern bool EnumWindows(VisitWindow visit, IntPtr arg);
@@ -127,6 +128,24 @@ public static class Ui
         if (foreground == 0 || foreground == current || !AttachThreadInput(current, foreground, true)) return;
         try { SetForegroundWindow(window); }
         finally { AttachThreadInput(current, foreground, false); }
+    }
+
+    // Types into whatever has the focus, with the Windows key held if asked.
+    public static void PressKey(byte key, bool windowsKey)
+    {
+        const byte LeftWindows = 0x5B;
+        const uint Extended = 1, Up = 2;
+        if (windowsKey) keybd_event(LeftWindows, 0, Extended, UIntPtr.Zero);
+        keybd_event(key, 0, 0, UIntPtr.Zero);
+        keybd_event(key, 0, Up, UIntPtr.Zero);
+        if (windowsKey) keybd_event(LeftWindows, 0, Extended | Up, UIntPtr.Zero);
+    }
+
+    public static int ProcessId(IntPtr window)
+    {
+        int owner;
+        GetWindowThreadProcessId(window, out owner);
+        return owner;
     }
 
     // Whether a control that can use the keyboard has the focus of the window's thread.
